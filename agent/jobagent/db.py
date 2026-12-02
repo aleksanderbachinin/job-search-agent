@@ -3,11 +3,14 @@
 Статусы вакансии:
   queued   — ждёт обработки воркером;
   baseline — была в фильтре до первого запуска, не оценивается;
-  rejected — отсеяна (stage: already / rules / triage / stale / company / prefilter / score / foreign / gone);
+  rejected — отсеяна (stage: already / rules / triage / stale / company / prefilter / score / gone
+               или код стоп-фактора из rules.STOP_FACTORS: foreign_team, office, edtech_retail…);
   shown    — карточка отправлена в бот;
   applied  — Александр откликнулся;
   skipped  — Александр пропустил (reason — причина);
   error    — обработка упала несколько раз подряд.
+
+stage = forced у queued: владелец в аудите сказал «зря отсеял», отсев пропускается, карточка показывается.
 
 Поле stage: для rejected — ступень отсева, для applied — этап у работодателя
 (interview / offer / rejected_by_employer).
@@ -60,6 +63,16 @@ CREATE TABLE IF NOT EXISTS deliveries (
     delivery_id TEXT PRIMARY KEY,
     event       TEXT,
     received_at TEXT NOT NULL
+);
+
+-- RU-метка компании: от владельца (owner), из шорт-листа (seed), из LinkedIn-проверки (linkedin).
+-- Известная метка идёт в оценку, LinkedIn для такой компании не запрашивается.
+CREATE TABLE IF NOT EXISTS companies (
+    key        TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    ru_label   TEXT NOT NULL,
+    source     TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
 -- версии пакетов отклика: status building / ready / failed, path — папка с файлами
@@ -177,6 +190,10 @@ class Database:
             (ts,) = await cur.fetchone()
         return ts
 
+    async def slugs_with_event(self, type_: str) -> set[str]:
+        async with self.conn.execute("SELECT DISTINCT slug FROM events WHERE type = ? AND slug IS NOT NULL", (type_,)) as cur:
+            return {row[0] async for row in cur}
+
     async def has_event(self, type_: str) -> bool:
         async with self.conn.execute("SELECT 1 FROM events WHERE type = ? LIMIT 1", (type_,)) as cur:
             return await cur.fetchone() is not None
@@ -262,6 +279,12 @@ class Database:
             row = await cur.fetchone()
         return Vacancy.from_row(row) if row else None
 
+    async def rejected_since(self, since: str) -> list[Vacancy]:
+        async with self.conn.execute(
+            "SELECT * FROM vacancies WHERE status = 'rejected' AND updated_at >= ? ORDER BY updated_at", (since,)
+        ) as cur:
+            return [Vacancy.from_row(row) async for row in cur]
+
     async def skipped_companies(self) -> set[str]:
         """Компании, пропущенные с причиной «Компания неинтересна», через casefold.
         Сравниваем в Python: lower() в SQLite не трогает кириллицу."""
@@ -291,6 +314,32 @@ class Database:
             f"UPDATE vacancies SET {cols} WHERE slug = ?", (*fields.values(), slug)
         )
         await self.conn.commit()
+
+    # --- RU-метки компаний ---
+
+    async def company_label(self, name: str | None) -> dict[str, str] | None:
+        if not name or not name.strip():
+            return None
+        async with self.conn.execute(
+            "SELECT ru_label, source FROM companies WHERE key = ?", (company_key(name),)
+        ) as cur:
+            row = await cur.fetchone()
+        return {"ru_label": row["ru_label"], "source": row["source"]} if row else None
+
+    async def set_company(self, name: str, ru_label: str, source: str, override: bool = True) -> None:
+        """override=False — только если метки ещё нет (LinkedIn и шорт-лист не спорят с владельцем)."""
+        if not name or not name.strip():
+            return
+        verb = "INSERT OR REPLACE" if override else "INSERT OR IGNORE"
+        await self.conn.execute(
+            f"{verb} INTO companies (key, name, ru_label, source, updated_at) VALUES (?, ?, ?, ?, ?)",
+            (company_key(name), name.strip(), ru_label, source, now_iso()),
+        )
+        await self.conn.commit()
+
+    async def seed_companies(self, items: list[dict[str, str]]) -> None:
+        for item in items:
+            await self.set_company(item["name"], item["ru_label"], source="seed", override=False)
 
     # --- пакеты отклика ---
 

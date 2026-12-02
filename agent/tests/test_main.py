@@ -113,3 +113,11 @@ def test_fact_file_error_turns_packages_off(monkeypatch, tmp_path, caplog):
     # MVP-1 работает: приложение собирается, /healthz отвечает.
     monkeypatch.setattr(main, "VERSION_FILE", tmp_path / "VERSION")
     assert TestClient(main.create_app(settings)).get("/healthz").json() == {"ok": True, "version": "unknown"}
+
+
+def test_known_companies_file_is_valid():
+    items = main.load_known_companies()
+    assert len(items) > 10
+    assert all(i["name"].strip() and i["ru_label"] in ("confirmed", "indirect", "hidden", "foreign") for i in items)
+    names = {i["name"] for i in items}
+    assert {"Plata", "Salmon", "Xsolla", "inDrive"} <= names

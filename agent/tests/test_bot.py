@@ -432,3 +432,16 @@ async def test_message_from_owner_is_answered(db, h):
     await h.send("/start")
 
     assert len(h.session.calls) == 1
+
+
+async def test_skip_not_ru_remembers_company_as_foreign(db, h, hirify):
+    # «Не RU-компания» — решение владельца о компании: следующие её вакансии оценка увидит с этой меткой.
+    await shown(db, company="Foodics")
+    await h.press(f"sr:{VID}:ru")
+    assert await db.company_label("foodics") == {"ru_label": "foreign", "source": "owner"}
+
+
+async def test_other_skip_reasons_do_not_touch_company_label(db, h, hirify):
+    await shown(db, company="Foodics")
+    await h.press(f"sr:{VID}:terms")
+    assert await db.company_label("Foodics") is None

@@ -67,10 +67,10 @@ async def test_triage_goes_through_cli_without_api_key(knowledge, fake_claude, m
     # Ключ API из agent/.env не должен дойти до `claude -p`: иначе прогон спишет кредиты API.
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-should-not-leak")
     client, calls, set_reply = fake_claude
-    set_reply(result({"reason": "дизайнер", "relevant": False}))
+    set_reply(result({"reason": "дизайнер", "role_family": "designer"}))
     scorer = Scorer(knowledge, TRIAGE_MODEL, SCORING_MODEL, client=client)
     triage, usage = await scorer.triage(CARD)
-    assert triage == Triage(reason="дизайнер", relevant=False)
+    assert triage.relevant is False and triage.reason.startswith("дизайнер (designer)")
     assert (usage.input_tokens, usage.cache_read_tokens, usage.cache_write_tokens) == (10, 3, 7)
     [call] = calls()
     assert call["env_key"] is None
@@ -80,7 +80,7 @@ async def test_triage_goes_through_cli_without_api_key(knowledge, fake_claude, m
     assert flag(argv, "--effort") == "low" and flag(argv, "--output-format") == "json"
     assert flag(argv, "--tools") == "" and flag(argv, "--setting-sources") == ""
     assert "--no-session-persistence" in argv and "--strict-mcp-config" in argv
-    assert "relevant" in json.loads(flag(argv, "--json-schema"))["properties"]
+    assert "role_family" in json.loads(flag(argv, "--json-schema"))["properties"]
     assert "<card>" in call["stdin"]
 
 

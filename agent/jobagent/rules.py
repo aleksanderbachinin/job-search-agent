@@ -78,6 +78,23 @@ def relocation_feed(feeds: list[dict[str, Any]]) -> bool:
     return any(RELOCATION_FEED.search(str(f.get("name") or "")) for f in feeds)
 
 
+# Стоп-факторы из search_criteria.md кодами. Оценка называет их в Assessment.stop_factors,
+# отсев решает код (pipeline): так видно, сколько отсеяно по каждому, и ошибочное вето ловится.
+STOP_FACTORS = {
+    "office": "офис или гибрид без релокации",
+    "junior": "грейд trainee, intern или junior",
+    "no_russia": "из России не нанимают, переезда нет",
+    "ukrainian": "вакансия на украинском",
+    "low_salary": "вилка в рублях ниже 250 000",
+    "foreign_team": "иностранная команда",
+    "dev_required": "обязателен опыт разработчика",
+    "edtech_retail": "EdTech или ритейл",
+    "uae_nationals": "только для граждан ОАЭ",
+}
+# В ленте ОАЭ кандидат переезжает сам, иностранная команда там норма.
+UAE_EXEMPT_STOPS = frozenset({"office", "no_russia", "foreign_team"})
+
+
 def uae_feed(feeds: list[dict[str, Any]]) -> bool:
     """Пришла ли вакансия из ленты ОАЭ (по названию ленты)."""
     return any(UAE_FEED.search(str(f.get("name") or "")) for f in feeds)

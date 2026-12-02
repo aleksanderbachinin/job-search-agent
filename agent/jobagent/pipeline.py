@@ -27,6 +27,8 @@ RATE_LIMIT_ALERT_SEC = 600
 # stage вакансии в очереди: отсев пройден, полный текст в detail, осталась только оценка.
 # Повтор после 429 или сбоя оценки не тратит заново Haiku, лимит Hirify и кредиты LinkedIn.
 STAGE_SCORING = "scoring"
+# Владелец в аудите сказал «зря отсеял»: без отсева, оценка и карточка при любой оценке.
+STAGE_FORCED = "forced"
 # Столько сбоев подряд на разных вакансиях — сбой системы (модель, ключ, Hirify), а не вакансий:
 # очередь встаёт на паузу, попытки вакансий не тратятся (инцидент 01.12: 47 вакансий в error).
 FAIL_STREAK_PAUSE = 4
@@ -238,7 +240,13 @@ class Pipeline:
                 await self.reject(v, "prefilter", pre.reason)
                 return None
 
-        if self.research and (skip := skip_reason(detail)):
+        # Метка компании уже известна (владелец, шорт-лист, прошлая проверка): идёт в оценку,
+        # кредиты LinkedIn на неё не тратятся.
+        if known := await self.db.company_label(company):
+            detail["known_company"] = known
+        if self.research and known:
+            await self.db.log_event("research", v.slug, skipped="метка компании известна")
+        elif self.research and (skip := skip_reason(detail)):
             await self.db.log_event("research", v.slug, skipped=skip)
         elif self.research:
             before = self.research.credits_used
@@ -251,8 +259,37 @@ class Pipeline:
         await self.db.update(v.slug, detail=detail, stage=STAGE_SCORING)
         return detail, company
 
+    @staticmethod
+    def _vetoes(stops: list[str], feeds: list[dict], known: dict | None) -> list[str]:
+        """Стоп-факторы, которые отсеивают: в ленте ОАЭ формат и команда не отсев; метка владельца
+        «RU-компания» снимает вето «иностранная команда»."""
+        out = [s for s in dict.fromkeys(stops) if not (rules.uae_feed(feeds) and s in rules.UAE_EXEMPT_STOPS)]
+        if known and known["source"] == "owner" and known["ru_label"] != "foreign":
+            out = [s for s in out if s != "foreign_team"]
+        return out
+
+    async def _remember_company(self, company: str | None, detail: dict, ru_label: str) -> None:
+        """Вывод по данным LinkedIn запоминается для компании, если метки ещё нет."""
+        if company and detail.get("linkedin_research") and ru_label in ("confirmed", "foreign"):
+            await self.db.set_company(company, ru_label, source="linkedin", override=False)
+
+    async def _prepare_forced(self, v: Vacancy) -> tuple[dict, str | None]:
+        detail = v.detail
+        if not detail:
+            if v.vacancy_id is None:
+                raise ValueError(f"Нет vacancy_id для {v.slug}")
+            detail = await self.hirify.read_vacancy(v.vacancy_id)
+        company = detail.get("company")
+        if known := await self.db.company_label(company):
+            detail["known_company"] = known
+        await self.db.update(v.slug, detail=detail, company=company)
+        return detail, company
+
     async def process(self, v: Vacancy) -> None:
-        if v.stage == STAGE_SCORING and v.detail:
+        forced = v.stage == STAGE_FORCED
+        if forced:
+            detail, company = await self._prepare_forced(v)
+        elif v.stage == STAGE_SCORING and v.detail:
             detail = v.detail
             company = detail.get("company")
         else:
@@ -265,20 +302,25 @@ class Pipeline:
         await self.db.log_event("llm", v.slug, step="scoring", **asdict(usage))
         a = assessment.model_dump()
         await self.db.update(v.slug, assessment=a, score=assessment.score)
+        await self._remember_company(company, detail, assessment.ru_label)
+        if forced:
+            return await self._show(v, assessment.score)
+        if stops := self._vetoes(assessment.stop_factors, v.feeds, detail.get("known_company")):
+            labels = ", ".join(rules.STOP_FACTORS.get(s, s) for s in stops)
+            return await self.reject(v, stops[0], f"{assessment.score}/5, стоп-фактор: {labels}. {assessment.verdict}")
         if assessment.score < self.min_score:
             return await self.reject(v, "score", f"{assessment.score}/5: {assessment.verdict}")
-        # Стоп-фактор: на иностранные команды Александр не откликается при любой оценке.
-        # Кроме ленты ОАЭ: там почти все команды иностранные, метка ❌ остаётся в карточке.
-        if assessment.ru_label == "foreign" and not rules.uae_feed(v.feeds):
-            return await self.reject(v, "foreign", f"{assessment.score}/5, иностранная команда: {assessment.ru_summary}")
 
         # Ещё раз: пока шла оценка, Александр мог пропустить другую карточку этой компании.
         if await self.company_skipped(company):
             return await self.reject(v, "company", f"компания {company} пропущена как неинтересная")
 
+        await self._show(v, assessment.score)
+
+    async def _show(self, v: Vacancy, score: int) -> None:
         fresh = await self.db.get(v.slug)
         assert fresh is not None
         message_id = await self.sink.send_card(fresh)
-        await self.db.update(v.slug, status="shown", tg_message_id=message_id)
-        await self.db.log_event("shown", v.slug, score=assessment.score)
-        log.info("shown %s/5 %s", assessment.score, v.title)
+        await self.db.update(v.slug, status="shown", stage=None, tg_message_id=message_id)
+        await self.db.log_event("shown", v.slug, score=score)
+        log.info("shown %s/5 %s", score, v.title)

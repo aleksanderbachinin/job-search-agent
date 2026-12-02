@@ -28,6 +28,9 @@ HELP = """Я присылаю вакансии из ваших фильтров 
 ⏭ Пропустить — спрошу причину и скрою вакансию в Hirify
 📝 Подготовить отклик — соберу PDF-резюме и письмо под вакансию, пришлю ответом на карточку; ✏️ Переделать под пакетом — пересоберу с вашей правкой
 После отклика можно отметить интервью, оффер или отказ.
+⏭ Пропуск с причиной «Не RU-компания» запомнит компанию: её следующие вакансии оценка увидит как иностранную команду.
+
+Раз в день в 10:00 МСК пришлю аудит: несколько отсеянных вакансий с кнопками ✅ Верно и ❗ Зря отсеял. «Зря отсеял» пришлёт карточку.
 
 /stats — воронка за 7 дней и за всё время
 /stats 30 — за 30 дней"""
@@ -278,6 +281,9 @@ def build_router(db: Database, hirify: HirifyClient, owner_id: int, package_butt
             note = "Пропустил, но скрыть в Hirify не удалось"
         await db.update(v.slug, status="skipped", reason=code)
         await db.log_event("skipped", v.slug, reason=code)
+        if code == "ru" and v.company:
+            # Решение владельца о компании: следующие её вакансии оценка увидит с этой меткой.
+            await db.set_company(v.company, "foreign", source="owner")
         label = f"⏭ Пропущено: {SKIP_REASONS.get(code, code)}"
         await cb.message.edit_reply_markup(reply_markup=kb_status(v, label, False, is_expanded(cb.message)))
         # Компания приходит пачкой: остальные её карточки без решения закрываем тем же нажатием.
@@ -297,6 +303,37 @@ def build_router(db: Database, hirify: HirifyClient, owner_id: int, package_butt
                         log.warning("edit failed for %s: %s", other.slug, e)
             if others:
                 note += f". Другие её карточки в чате тоже пропущены: {len(others)}"
+        await cb.answer(note)
+
+    @router.callback_query(F.data.startswith("lb:"))
+    async def on_audit(cb: CallbackQuery) -> None:
+        """Аудит отсева: «верно» — метка для eval; «зря» — метка и карточка (или оценка и карточка)."""
+        _, raw_id, verdict = cb.data.split(":", 2)
+        v = await load(cb, raw_id)
+        if v is None or verdict not in ("ok", "miss"):
+            return
+        await db.log_event("audit", v.slug, verdict=verdict, stage=v.stage)
+        b = InlineKeyboardBuilder()
+        if verdict == "ok":
+            b.button(text="✅ Отсеян верно", callback_data="nop")
+            await cb.message.edit_reply_markup(reply_markup=b.as_markup())
+            await cb.answer("Записал")
+            return
+        if v.stage == "foreign_team" and v.company:
+            # Владелец считает компанию подходящей: вето «иностранная команда» для неё больше не действует.
+            await db.set_company(v.company, "indirect", source="owner")
+        note = "Записал. Карточка ниже"
+        if v.assessment and v.status == "rejected":
+            notifier = Notifier(cb.bot, owner_id, package_button)
+            message_id = await notifier.send_card(v)
+            await db.update(v.slug, status="shown", stage=None, tg_message_id=message_id)
+            await db.log_event("shown", v.slug, score=v.score, audit=True)
+        elif v.status == "rejected":
+            # Оценки нет (отсев до неё): оценка и карточка в очереди, без отсева.
+            await db.update(v.slug, status="queued", stage="forced", attempts=0)
+            note = "Записал. Оценю и пришлю карточку"
+        b.button(text="❗ Зря отсеян", callback_data="nop")
+        await cb.message.edit_reply_markup(reply_markup=b.as_markup())
         await cb.answer(note)
 
     @router.callback_query(F.data.startswith("st:"))

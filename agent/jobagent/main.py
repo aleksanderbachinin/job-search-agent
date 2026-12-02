@@ -6,14 +6,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 import anthropic
 import uvicorn
 from aiogram import Bot
 from fastapi import FastAPI
 
+from .audit import audit_forever
 from .bot import Notifier, make_bot, make_dispatcher
 from .config import AGENT_DIR, Settings
 from .db import Database
@@ -34,6 +37,14 @@ log = logging.getLogger("jobagent")
 
 # Коммит, который выложил deploy.sh. По /healthz видно, что работает на сервере.
 VERSION_FILE = AGENT_DIR / "VERSION"
+# Известные RU-метки компаний (шорт-лист, прошлые проверки). Решения владельца не перезаписывают.
+KNOWN_COMPANIES_FILE = AGENT_DIR / "known_companies.json"
+
+
+def load_known_companies(path: Path = KNOWN_COMPANIES_FILE) -> list[dict[str, str]]:
+    if not path.exists():
+        return []
+    return json.loads(path.read_text(encoding="utf-8"))["items"]
 
 
 def read_version() -> str:
@@ -117,6 +128,7 @@ def create_app(settings: Settings) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await db.connect()
+        await db.seed_companies(load_known_companies())
         if stale := await db.fail_stale_packages():
             log.info("Пакетов, сборка которых оборвалась при перезапуске: %d", stale)
         dp = make_dispatcher(db, hirify, settings.telegram_owner_id, package_runner)
@@ -136,6 +148,7 @@ def create_app(settings: Settings) -> FastAPI:
             ),
             asyncio.create_task(dp.start_polling(bot, handle_signals=False), name="bot"),
             asyncio.create_task(watchdog_forever(db, notifier), name="watchdog"),
+            asyncio.create_task(audit_forever(db, bot, settings.telegram_owner_id), name="audit"),
         ]
         log.info("Сервис запущен")
         summary = config_summary(settings, version, unevaluated_models(settings, load_evaluated_models()))

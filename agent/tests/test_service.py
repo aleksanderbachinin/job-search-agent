@@ -71,6 +71,7 @@ def assessment(score=4):
         pros=["A/B-тесты → программа экспериментов в MPSTATS", "удалёнка из России"],
         con="EdTech-опыта нет",
         questions=["вилка в USD"],
+        stop_factors=[],
     )
 
 
@@ -368,15 +369,98 @@ async def test_pipeline_low_score_rejected(db):
     assert not sink.cards
 
 
-async def test_pipeline_foreign_team_rejected_even_with_high_score(db):
-    class Foreign(FakeScorer):
+async def test_pipeline_foreign_label_without_stop_factor_is_shown(db):
+    # Метка ❌ без стоп-фактора (модель не нашла доказательств) не отсев: владелец видит её в карточке.
+    class ForeignLabel(FakeScorer):
         async def assess(self, d, feeds):
-            self.assessed += 1
-            return assessment(5).model_copy(update={"ru_label": "foreign"}), Usage("sonnet", 5000, 400, 4000)
+            return assessment(4).model_copy(update={"ru_label": "foreign"}), Usage("sonnet", 5000, 400, 4000)
 
-    v, _, sink = await run_one(db, Foreign())
-    assert v.status == "rejected" and v.stage == "foreign" and v.score == 5
-    assert not sink.cards
+    v, _, _ = await run_one(db, ForeignLabel())
+    assert v.status == "shown"
+
+
+class StopScorer(FakeScorer):
+    """Оценка с заданными стоп-факторами и RU-меткой."""
+
+    def __init__(self, stops, ru_label="indirect", **kw):
+        super().__init__(**kw)
+        self.stops = stops
+        self.ru_label = ru_label
+        self.details = []
+
+    async def assess(self, d, feeds):
+        self.assessed += 1
+        self.details.append(d)
+        a = assessment(self.score).model_copy(update={"stop_factors": self.stops, "ru_label": self.ru_label})
+        return a, Usage("sonnet", 5000, 400, 4000)
+
+
+async def test_pipeline_stop_factor_vetoes_even_with_high_score(db):
+    v, _, sink = await run_one(db, StopScorer(["foreign_team"], ru_label="foreign", score=5))
+    assert v.status == "rejected" and v.stage == "foreign_team" and v.score == 5
+    assert "иностранная команда" in v.reason and not sink.cards
+
+
+async def test_pipeline_stop_factor_checked_before_score(db):
+    v, _, _ = await run_one(db, StopScorer(["edtech_retail"], score=2))
+    assert v.stage == "edtech_retail"
+
+
+@pytest.mark.parametrize(("stop", "shown"), [("office", True), ("no_russia", True), ("foreign_team", True), ("junior", False)])
+async def test_pipeline_uae_feed_ignores_format_and_team_stop_factors(db, stop, shown):
+    await db.upsert_card(CARD, UAE_FEED, source="webhook")
+    p = Pipeline(db, FakeHirify(detail()), StopScorer([stop], score=4), FakeSink(), 4, 7)
+    await p.process_safely(await db.next_queued())
+    v = await db.get(CARD["slug"])
+    assert (v.status == "shown") is shown
+
+
+async def test_pipeline_known_company_label_goes_to_model_and_skips_linkedin(db):
+    await db.set_company("Remoteria", "confirmed", source="owner")
+    research = FakeResearch()
+    scorer = StopScorer([])
+    await db.upsert_card(CARD, [], source="webhook")
+    p = Pipeline(db, FakeHirify(detail()), scorer, FakeSink(), 4, 7, research=research)
+    await p.process_safely(await db.next_queued())
+    assert scorer.details[0]["known_company"] == {"ru_label": "confirmed", "source": "owner"}
+    assert research.calls == 0
+
+
+async def test_pipeline_owner_ru_label_overrides_model_foreign_veto(db):
+    await db.set_company("Remoteria", "confirmed", source="owner")
+    v, _, _ = await run_one(db, StopScorer(["foreign_team"], ru_label="foreign", score=4))
+    assert v.status == "shown"
+
+
+async def test_pipeline_remembers_company_label_from_linkedin(db):
+    research = FakeResearch(found={"people": [{"name": "Иван"}]})
+    await db.upsert_card(CARD, [], source="webhook")
+    english = detail(vacancy_language="en", description="Remote PM role. A/B tests required.")
+    p = Pipeline(db, FakeHirify(english), StopScorer([], ru_label="confirmed"), FakeSink(), 4, 7, research=research)
+    await p.process_safely(await db.next_queued())
+    assert await db.company_label("remoteria") == {"ru_label": "confirmed", "source": "linkedin"}
+    # Решение владельца LinkedIn не перезаписывает.
+    await db.set_company("Remoteria", "foreign", source="owner")
+    await db.set_company("Remoteria", "confirmed", source="linkedin", override=False)
+    assert (await db.company_label("Remoteria"))["ru_label"] == "foreign"
+
+
+async def test_companies_seeded_without_overriding_decisions(db):
+    await db.set_company("Plata", "foreign", source="owner")
+    await db.seed_companies([{"name": "Plata", "ru_label": "confirmed"}, {"name": "Salmon", "ru_label": "confirmed"}])
+    assert (await db.company_label("plata"))["ru_label"] == "foreign"
+    assert await db.company_label("SALMON") == {"ru_label": "confirmed", "source": "seed"}
+
+
+class FakeResearch:
+    def __init__(self, found=None):
+        self.found = found
+        self.calls = 0
+        self.credits_used = 0
+
+    async def research(self, company, description=""):
+        self.calls += 1
+        return self.found
 
 
 async def test_pipeline_rejects_company_skipped_before(db):

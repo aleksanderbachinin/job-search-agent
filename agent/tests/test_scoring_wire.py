@@ -67,7 +67,7 @@ def make_client(captured: list, payload: dict, model: str):
 
 async def test_triage_request_and_parse(knowledge):
     captured = []
-    client = make_client(captured, {"relevant": False, "reason": "дизайнер"}, TRIAGE_MODEL)
+    client = make_client(captured, {"reason": "дизайнер", "role_family": "designer"}, TRIAGE_MODEL)
     scorer = Scorer(knowledge, TRIAGE_MODEL, SCORING_MODEL, client=client)
     triage, usage = await scorer.triage(CARD)
     assert triage.relevant is False and usage.cache_read_tokens == 3 and usage.cache_write_tokens == 7
@@ -80,7 +80,7 @@ async def test_triage_request_and_parse(knowledge):
 async def test_every_step_sees_candidate_profile_once_from_criteria_file(knowledge):
     # Профиль кандидата правится в одном месте, search_criteria.md, и доходит до всех трёх шагов.
     captured = []
-    client = make_client(captured, {"relevant": True, "reason": "PM"}, TRIAGE_MODEL)
+    client = make_client(captured, {"reason": "PM", "role_family": "product"}, TRIAGE_MODEL)
     scorer = Scorer(knowledge, TRIAGE_MODEL, SCORING_MODEL, client=client)
     await scorer.triage(CARD)
     triage_system = json.dumps(json.loads(captured[0].content)["system"], ensure_ascii=False)
@@ -198,3 +198,46 @@ def test_real_criteria_file_has_candidate_section():
     # Без раздела сервис не стартует: ловим это тестами до выкладки, а не на сервере.
     profile = candidate_profile((AGENT_DIR.parent / "search_criteria.md").read_text(encoding="utf-8"))
     assert len(profile.splitlines()) > 3
+
+
+REAL_CRITERIA = (AGENT_DIR.parent / "search_criteria.md").read_text(encoding="utf-8")
+
+
+def test_role_profile_has_role_but_not_sphere_or_format():
+    from jobagent.scoring import role_profile
+
+    text = role_profile(REAL_CRITERIA)
+    assert "Product Manager" in text and "AI Product Builder" in text
+    # Сфера, формат и стоп-факторы по карточке не решаются: triage их не видит.
+    assert "EdTech" not in text and "релокац" not in text.lower() and "финтех" not in text.lower()
+
+
+@pytest.mark.parametrize(
+    ("family", "relevant"),
+    [
+        ("product", True),
+        ("growth_pmm", True),
+        ("ai_builder", True),
+        ("other_unclear", True),
+        ("developer", False),
+        ("designer", False),
+        ("analyst", False),
+        ("sales_support_hr", False),
+        ("marketing_no_product", False),
+    ],
+)
+async def test_triage_decision_made_in_code_by_role_family(knowledge, family, relevant):
+    client = make_client([], {"reason": "Product Manager (Payments)", "role_family": family}, TRIAGE_MODEL)
+    scorer = Scorer(knowledge, TRIAGE_MODEL, SCORING_MODEL, client=client)
+    triage, _ = await scorer.triage(CARD)
+    assert triage.relevant is relevant and family in triage.reason
+
+
+async def test_triage_prompt_forbids_deciding_by_sphere(knowledge):
+    captured = []
+    client = make_client(captured, {"reason": "PM", "role_family": "product"}, TRIAGE_MODEL)
+    scorer = Scorer(knowledge, TRIAGE_MODEL, SCORING_MODEL, client=client)
+    await scorer.triage(CARD)
+    body = json.loads(captured[0].content)
+    assert "role_family" in body["output_config"]["format"]["schema"]["properties"]
+    assert "домен" in scorer.triage_system and "не оценивай" in scorer.triage_system

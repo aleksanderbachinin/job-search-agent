@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from html import escape
 from typing import Any
 
+from . import rules
 from .pricing import usage_cost
 
 RU_LABELS = {
@@ -263,6 +264,7 @@ def render_stats(
         "score": "оценка ниже порога",
         "foreign": "иностранная команда",
         "gone": "удалена с Hirify",
+        **{code: f"стоп-фактор: {name}" for code, name in rules.STOP_FACTORS.items()},
     }
     lines = [f"<b>Воронка {escape(period)}</b>", f"Получено: {received}"]
     total_rejected = sum(rejected.values())

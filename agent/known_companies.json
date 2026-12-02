@@ -1,0 +1,185 @@
+{
+ "about": "Известные RU-метки компаний. Сервис при старте добавляет их в таблицу companies, не перезаписывая решения владельца из бота. Метка идёт в оценку как known_company.",
+ "items": [
+  {
+   "name": "Adapty",
+   "ru_label": "confirmed",
+   "why": "LinkedIn-проверка до 2026-11-24"
+  },
+  {
+   "name": "Aiphoria",
+   "ru_label": "confirmed",
+   "why": "LinkedIn-проверка до 2026-11-24"
+  },
+  {
+   "name": "ALMUS",
+   "ru_label": "confirmed",
+   "why": "LinkedIn-проверка до 2026-11-24"
+  },
+  {
+   "name": "CloudLinux",
+   "ru_label": "confirmed",
+   "why": "LinkedIn-проверка до 2026-11-24"
+  },
+  {
+   "name": "Emerging Travel Group",
+   "ru_label": "confirmed",
+   "why": "LinkedIn-проверка до 2026-11-24"
+  },
+  {
+   "name": "Fundraise Up",
+   "ru_label": "confirmed",
+   "why": "LinkedIn-проверка до 2026-11-24"
+  },
+  {
+   "name": "inDrive",
+   "ru_label": "confirmed",
+   "why": "шорт-лист финтеха 2026-11-11: RU-основатели"
+  },
+  {
+   "name": "Joom",
+   "ru_label": "confirmed",
+   "why": "LinkedIn-проверка до 2026-11-24"
+  },
+  {
+   "name": "Karta.io",
+   "ru_label": "confirmed",
+   "why": "шорт-лист финтеха 2026-11-11: RU-основатели"
+  },
+  {
+   "name": "Novacard",
+   "ru_label": "confirmed",
+   "why": "шорт-лист финтеха 2026-11-11: RU-основатели"
+  },
+  {
+   "name": "PandaDoc",
+   "ru_label": "confirmed",
+   "why": "LinkedIn-проверка до 2026-11-24"
+  },
+  {
+   "name": "Plata",
+   "ru_label": "confirmed",
+   "why": "шорт-лист финтеха 2026-11-11: RU-основатели"
+  },
+  {
+   "name": "Plata Card",
+   "ru_label": "confirmed",
+   "why": "шорт-лист финтеха 2026-11-11: RU-основатели"
+  },
+  {
+   "name": "Salmon",
+   "ru_label": "confirmed",
+   "why": "шорт-лист финтеха 2026-11-11: RU-основатели"
+  },
+  {
+   "name": "Salmon Group",
+   "ru_label": "confirmed",
+   "why": "шорт-лист финтеха 2026-11-11: RU-основатели"
+  },
+  {
+   "name": "StellarTech",
+   "ru_label": "confirmed",
+   "why": "LinkedIn-проверка до 2026-11-24"
+  },
+  {
+   "name": "Tabby",
+   "ru_label": "confirmed",
+   "why": "шорт-лист финтеха 2026-11-11: RU-основатели"
+  },
+  {
+   "name": "TripleTen",
+   "ru_label": "confirmed",
+   "why": "LinkedIn-проверка до 2026-11-24"
+  },
+  {
+   "name": "Vivid Money",
+   "ru_label": "confirmed",
+   "why": "LinkedIn-проверка до 2026-11-24"
+  },
+  {
+   "name": "Welltech",
+   "ru_label": "confirmed",
+   "why": "LinkedIn-проверка до 2026-11-24"
+  },
+  {
+   "name": "Xsolla",
+   "ru_label": "confirmed",
+   "why": "шорт-лист финтеха 2026-11-11: RU-основатели"
+  },
+  {
+   "name": "Yope",
+   "ru_label": "confirmed",
+   "why": "LinkedIn-проверка до 2026-11-24"
+  },
+  {
+   "name": "МТС",
+   "ru_label": "confirmed",
+   "why": "LinkedIn-проверка до 2026-11-24"
+  },
+  {
+   "name": "AgileEnginene",
+   "ru_label": "foreign",
+   "why": "владелец пропустил: «Не RU-компания»"
+  },
+  {
+   "name": "Centro",
+   "ru_label": "foreign",
+   "why": "владелец пропустил: «Не RU-компания»"
+  },
+  {
+   "name": "Creatio",
+   "ru_label": "foreign",
+   "why": "владелец пропустил: «Не RU-компания»"
+  },
+  {
+   "name": "Geniusee",
+   "ru_label": "foreign",
+   "why": "владелец пропустил: «Не RU-компания»"
+  },
+  {
+   "name": "Gismart",
+   "ru_label": "foreign",
+   "why": "владелец пропустил: «Не RU-компания»"
+  },
+  {
+   "name": "Keepgo",
+   "ru_label": "foreign",
+   "why": "владелец пропустил: «Не RU-компания»"
+  },
+  {
+   "name": "PhotoRoom",
+   "ru_label": "foreign",
+   "why": "владелец пропустил: «Не RU-компания»"
+  },
+  {
+   "name": "Privatize",
+   "ru_label": "foreign",
+   "why": "владелец пропустил: «Не RU-компания»"
+  },
+  {
+   "name": "Quanta",
+   "ru_label": "foreign",
+   "why": "владелец пропустил: «Не RU-компания»"
+  },
+  {
+   "name": "Sigma",
+   "ru_label": "foreign",
+   "why": "владелец пропустил: «Не RU-компания»"
+  },
+  {
+   "name": "UniTalk",
+   "ru_label": "foreign",
+   "why": "владелец пропустил: «Не RU-компания»"
+  },
+  {
+   "name": "Comfi",
+   "ru_label": "indirect",
+   "why": "шорт-лист финтеха 2026-11-11: косвенные сигналы"
+  },
+  {
+   "name": "Revolut",
+   "ru_label": "indirect",
+   "why": "шорт-лист финтеха 2026-11-11: косвенные сигналы"
+  }
+ ]
+}
