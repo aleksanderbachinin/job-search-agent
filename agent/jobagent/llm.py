@@ -54,6 +54,22 @@ def out_of_credits(e: anthropic.APIStatusError) -> bool:
     return "credit balance" in text or "insufficient credits" in text
 
 
+# 400 про саму модель или параметр запроса: повтор не поможет, нужна правка .env или кода.
+_CONFIG_400 = re.compile(
+    r"(not a valid model|model.{0,80}(does not exist|not found|unavailable|not supported)"
+    r"|unsupported (parameter|value)|unknown parameter|extra inputs are not permitted)",
+    re.IGNORECASE,
+)
+
+
+def config_error(e: anthropic.APIStatusError) -> bool:
+    """Ошибка настройки, а не вакансии: модели нет (404), ключу запрещено (403, лимит ключа OpenRouter),
+    неверное имя модели или параметр (400). Такая ошибка повторится на любой вакансии."""
+    if e.status_code in (403, 404):
+        return True
+    return e.status_code == 400 and bool(_CONFIG_400.search(str(e)))
+
+
 RATE_LIMIT_MIN_WAIT = 60
 RATE_LIMIT_MAX_WAIT = 12 * 3600
 

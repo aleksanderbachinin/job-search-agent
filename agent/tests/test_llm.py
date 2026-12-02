@@ -83,3 +83,22 @@ def test_settings_keep_anthropic_models_without_openrouter(monkeypatch):
 def test_usage_cost_free_openrouter_model_is_zero():
     u = {"model": "particle-ai/particle-1:free", "input_tokens": 50_000, "output_tokens": 3_000}
     assert usage_cost(u) == 0.0
+
+
+@pytest.mark.parametrize(
+    "code, msg, expected",
+    [
+        (404, "No endpoints found for anthropic/claude-haiku-5.5", True),
+        (403, "Key limit exceeded", True),
+        (400, "anthropic/claude-sonet-5.5 is not a valid model ID", True),
+        (400, "model: claude-x does not exist", True),
+        (400, "Unsupported parameter: output_config.effort", True),
+        (400, "prompt is too long: 250000 tokens > 200000 maximum", False),
+        (500, "internal error", False),
+        (402, "Insufficient credits", False),
+    ],
+)
+def test_config_error(code, msg, expected):
+    from jobagent.llm import config_error
+
+    assert config_error(_status_error(code, msg)) is expected

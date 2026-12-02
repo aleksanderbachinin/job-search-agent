@@ -167,6 +167,16 @@ class Database:
         )
         await self.conn.commit()
 
+    async def last_event_time(self, type_: str) -> str | None:
+        async with self.conn.execute("SELECT MAX(created_at) FROM events WHERE type = ?", (type_,)) as cur:
+            (ts,) = await cur.fetchone()
+        return ts
+
+    async def last_delivery_time(self) -> str | None:
+        async with self.conn.execute("SELECT MAX(received_at) FROM deliveries") as cur:
+            (ts,) = await cur.fetchone()
+        return ts
+
     async def has_event(self, type_: str) -> bool:
         async with self.conn.execute("SELECT 1 FROM events WHERE type = ? LIMIT 1", (type_,)) as cur:
             return await cur.fetchone() is not None

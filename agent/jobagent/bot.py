@@ -130,6 +130,12 @@ class Notifier:
         )
         return msg.message_id
 
+    async def info(self, text: str) -> None:
+        try:
+            await self.bot.send_message(self.owner_id, f"ℹ️ {text}", parse_mode=None)
+        except Exception:
+            log.exception("Не удалось отправить сообщение")
+
     async def alert(self, text: str) -> None:
         try:
             await self.bot.send_message(self.owner_id, f"⚠️ {text}", parse_mode=None)

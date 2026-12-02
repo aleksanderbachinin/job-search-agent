@@ -53,7 +53,8 @@ class Settings:
     candidate_telegram: str = ""
     min_score: int = 4
     max_age_days: int = 7
-    reconcile_hours: float = 12.0
+    # Вебхук теряет часть вакансий (22% на неделе 48); раз в 12 ч они приходили устаревшими.
+    reconcile_hours: float = 3.0
     reconcile_pages: int = 2
     reconcile_per_page: int = 50
     webhook_tolerance_sec: int = 900

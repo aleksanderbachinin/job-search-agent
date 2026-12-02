@@ -1,0 +1,7 @@
+# Модели шагов, проверенные eval (cli eval ... --backend claude-code). Сервис сравнивает с ними
+# свои модели при старте и пишет в бот, если работает непроверенная. Строку меняют только вместе
+# с прогоном eval на новой модели; имя прогона в комментарии.
+TRIAGE_MODEL=claude-haiku-5-5         # triage 20261112-113621, prefilter 20261123-210625
+SCORING_MODEL=claude-sonnet-5-5       # scoring 20261123-210659
+PACKAGE_MODEL=claude-opus-5-5         # package-eval, по умолчанию в config.py
+PACKAGE_CHECK_MODEL=claude-haiku-5-5  # package-eval

@@ -18,6 +18,7 @@ from .bot import Notifier, make_bot, make_dispatcher
 from .config import AGENT_DIR, Settings
 from .db import Database
 from .facts import FactFileError
+from .health import config_summary, load_evaluated_models, unevaluated_models, watchdog_forever
 from .hirify import HirifyClient
 from .ingest import reconcile_forever, webhook_router
 from .llm import make_client
@@ -134,8 +135,12 @@ def create_app(settings: Settings) -> FastAPI:
                 name="reconcile",
             ),
             asyncio.create_task(dp.start_polling(bot, handle_signals=False), name="bot"),
+            asyncio.create_task(watchdog_forever(db, notifier), name="watchdog"),
         ]
         log.info("Сервис запущен")
+        summary = config_summary(settings, version, unevaluated_models(settings, load_evaluated_models()))
+        log.info(summary.replace("\n", " | "))
+        await notifier.info(summary)
         try:
             yield
         finally:
@@ -152,12 +157,11 @@ def create_app(settings: Settings) -> FastAPI:
                 await research.aclose()
             await db.close()
 
+    version = read_version()
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.include_router(
         webhook_router(db, settings.hirify_webhook_secret, settings.webhook_tolerance_sec, pipeline.wake.set)
     )
-
-    version = read_version()
 
     @app.get("/healthz")
     async def healthz() -> dict[str, bool | str]:

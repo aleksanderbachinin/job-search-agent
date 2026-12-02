@@ -941,3 +941,97 @@ async def test_hirify_reveal_returns_contacts_and_quota():
     assert calls == [("POST", "/api/agent/vacancies/1323476/reveal")]
     assert data["contacts"][0]["value"] == "https://hh.ru/vacancy/1" and meta["quota"]["remaining"] == 199
     await client.aclose()
+
+
+# --- предохранитель: системные ошибки модели не тратят попытки вакансий ---
+
+
+def status_error(code, msg):
+    import anthropic
+    import httpx
+
+    request = httpx.Request("POST", "https://openrouter.ai/api/v1/messages")
+    cls = {404: anthropic.NotFoundError, 403: anthropic.PermissionDeniedError, 400: anthropic.BadRequestError}.get(
+        code, anthropic.APIStatusError
+    )
+    return cls(msg, response=httpx.Response(code, request=request), body=None)
+
+
+@pytest.mark.parametrize(
+    "code, msg",
+    [
+        (404, "No endpoints found for anthropic/claude-haiku-5.5"),
+        (403, "Key limit exceeded"),
+        (400, "anthropic/claude-sonet-5.5 is not a valid model ID"),
+    ],
+)
+async def test_pipeline_model_config_error_pauses_queue_with_one_alert(db, code, msg):
+    from jobagent.pipeline import CREDIT_WAIT_SEC
+
+    class Misconfigured(FakeScorer):
+        broke = True
+
+        async def triage(self, card):
+            if self.broke:
+                raise status_error(code, msg)
+            return await super().triage(card)
+
+    other = {**CARD, "vacancy_id": 1071420, "slug": "1071420-product-manager-saas"}
+    await db.upsert_card(CARD, [], source="webhook")
+    await db.upsert_card(other, [], source="webhook")
+    scorer, sink = Misconfigured(score=5), FakeSink()
+    p = Pipeline(db, FakeHirify(detail()), scorer, sink, 4, 7)
+    for slug in (CARD["slug"], other["slug"], CARD["slug"], other["slug"]):
+        assert await p.process_safely(await db.get(slug)) == CREDIT_WAIT_SEC
+    for slug in (CARD["slug"], other["slug"]):
+        v = await db.get(slug)
+        assert v.status == "queued" and v.attempts == 0
+    assert len(sink.alerts) == 1 and "модел" in sink.alerts[0].lower()
+
+    scorer.broke = False
+    assert await p.process_safely(await db.get(CARD["slug"])) == 0
+    assert (await db.get(CARD["slug"])).status == "shown"
+
+
+async def test_pipeline_same_error_on_many_vacancies_pauses_queue(db):
+    # Неизвестная ошибка, которая повторяется на разных вакансиях подряд, это сбой системы, а не вакансий.
+    from jobagent.pipeline import CREDIT_WAIT_SEC, FAIL_STREAK_PAUSE
+
+    class Broken(FakeScorer):
+        async def triage(self, card):
+            raise RuntimeError("boom")
+
+    slugs = []
+    for i in range(6):
+        card = {**CARD, "vacancy_id": 2000 + i, "slug": f"{2000 + i}-pm"}
+        await db.upsert_card(card, [], source="webhook")
+        slugs.append(card["slug"])
+    sink = FakeSink()
+    p = Pipeline(db, FakeHirify(detail()), Broken(), sink, 4, 7)
+    pauses = [await p.process_safely(await db.get(s)) for s in slugs]
+    assert pauses[: FAIL_STREAK_PAUSE - 1] == [5] * (FAIL_STREAK_PAUSE - 1)
+    assert set(pauses[FAIL_STREAK_PAUSE - 1 :]) == {CREDIT_WAIT_SEC}
+    statuses = {(await db.get(s)).status for s in slugs}
+    assert statuses == {"queued"}
+    assert len(sink.alerts) == 1 and "подряд" in sink.alerts[0]
+
+
+async def test_pipeline_success_resets_fail_streak(db):
+    from jobagent.pipeline import FAIL_STREAK_PAUSE
+
+    class Flaky(FakeScorer):
+        calls = 0
+
+        async def triage(self, card):
+            Flaky.calls += 1
+            if Flaky.calls % FAIL_STREAK_PAUSE == 0:
+                return await super().triage(card)
+            raise RuntimeError("boom")
+
+    sink = FakeSink()
+    p = Pipeline(db, FakeHirify(detail()), Flaky(score=5), sink, 4, 7)
+    for i in range(3 * FAIL_STREAK_PAUSE):
+        card = {**CARD, "vacancy_id": 3000 + i, "slug": f"{3000 + i}-pm"}
+        await db.upsert_card(card, [], source="webhook")
+        await p.process_safely(await db.get(card["slug"]))
+    assert not any("подряд" in a for a in sink.alerts)

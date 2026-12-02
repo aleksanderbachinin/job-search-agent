@@ -12,7 +12,7 @@ import anthropic
 from . import rules
 from .db import Database, Vacancy, company_key
 from .hirify import HirifyClient, HirifyError
-from .llm import out_of_credits, rate_limit_wait
+from .llm import config_error, out_of_credits, rate_limit_wait
 from .research import skip_reason
 from .scoring import Scorer, ScoringError
 
@@ -27,6 +27,9 @@ RATE_LIMIT_ALERT_SEC = 600
 # stage вакансии в очереди: отсев пройден, полный текст в detail, осталась только оценка.
 # Повтор после 429 или сбоя оценки не тратит заново Haiku, лимит Hirify и кредиты LinkedIn.
 STAGE_SCORING = "scoring"
+# Столько сбоев подряд на разных вакансиях — сбой системы (модель, ключ, Hirify), а не вакансий:
+# очередь встаёт на паузу, попытки вакансий не тратятся (инцидент 01.12: 47 вакансий в error).
+FAIL_STREAK_PAUSE = 4
 
 
 class CardSink(Protocol):
@@ -61,8 +64,10 @@ class Pipeline:
         self.research = research
         self.prefilter = prefilter
         self.wake = asyncio.Event()
-        # Причина паузы, о которой уже написали в бот: credits / auth / rate_limit.
+        # Причина паузы, о которой уже написали в бот: credits / auth / rate_limit / config / streak.
         self.paused: str | None = None
+        # Вакансии, на которых подряд упала обработка; успех обнуляет.
+        self.fail_streak: list[str] = []
 
     async def run_forever(self) -> None:
         while True:
@@ -82,15 +87,18 @@ class Pipeline:
         """Обрабатывает вакансию. Возвращает паузу в секундах перед следующей (при лимитах)."""
         try:
             await self.process(v)
+            self.fail_streak.clear()
             if self.paused:
                 self.paused = None
                 await self.sink.alert("Claude API снова отвечает, продолжаю разбирать очередь.")
             return 0
         except anthropic.BadRequestError as e:
-            if not out_of_credits(e):
-                log.exception("Ошибка обработки %s", v.slug)
-                return await self._fail(v, e)
-            return await self._no_credits(v)
+            if out_of_credits(e):
+                return await self._no_credits(v)
+            if config_error(e):
+                return await self._config_pause(v, e)
+            log.exception("Ошибка обработки %s", v.slug)
+            return await self._fail(v, e)
         except HirifyError as e:
             if e.is_limit:
                 wait = float(e.retry_after or 600)
@@ -127,6 +135,8 @@ class Pipeline:
             # OpenRouter без кредитов отвечает 402: у SDK для него нет отдельного класса.
             if out_of_credits(e):
                 return await self._no_credits(v)
+            if config_error(e):
+                return await self._config_pause(v, e)
             log.exception("Ошибка обработки %s", v.slug)
             return await self._fail(v, e)
         except Exception as e:
@@ -148,7 +158,28 @@ class Pipeline:
         )
         return CREDIT_WAIT_SEC
 
+    async def _config_pause(self, v: Vacancy, e: anthropic.APIStatusError) -> float:
+        log.warning("Модель недоступна или настроена неверно (%s), %s остаётся в очереди: %s", e.status_code, v.slug, e)
+        await self._pause_alert(
+            "config",
+            f"Модель недоступна или настроена неверно ({e.status_code}): {str(e)[:300]}\n"
+            "Вакансии ждут в очереди, попытки не тратятся, проверяю раз в час. "
+            "Проверьте *_MODEL и ключ OpenRouter в .env на сервере.",
+        )
+        return CREDIT_WAIT_SEC
+
     async def _fail(self, v: Vacancy, e: Exception) -> float:
+        self.fail_streak.append(v.slug)
+        if self.paused == "streak" or (
+            len(self.fail_streak) >= FAIL_STREAK_PAUSE and len(set(self.fail_streak)) > 1
+        ):
+            log.warning("Сбой %d раз подряд на разных вакансиях, %s остаётся в очереди", len(self.fail_streak), v.slug)
+            await self._pause_alert(
+                "streak",
+                f"Обработка упала {len(self.fail_streak)} раз подряд на разных вакансиях, похоже на сбой "
+                f"системы: {str(e)[:300]}\nОчередь на паузе, попытки не тратятся, проверяю раз в час.",
+            )
+            return CREDIT_WAIT_SEC
         attempts = v.attempts + 1
         if attempts >= MAX_ATTEMPTS:
             await self.db.update(v.slug, status="error", attempts=attempts, reason=str(e)[:500])
