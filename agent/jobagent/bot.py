@@ -322,15 +322,17 @@ def build_router(db: Database, hirify: HirifyClient, owner_id: int, package_butt
         if v.stage == "foreign_team" and v.company:
             # Владелец считает компанию подходящей: вето «иностранная команда» для неё больше не действует.
             await db.set_company(v.company, "indirect", source="owner")
-        note = "Записал. Карточка ниже"
-        if v.assessment and v.status == "rejected":
+        note = "Записал. Карточка уже показана"
+        if v.assessment and await db.update_if_status(v.slug, "rejected", status="shown", stage=None):
             notifier = Notifier(cb.bot, owner_id, package_button)
             message_id = await notifier.send_card(v)
-            await db.update(v.slug, status="shown", stage=None, tg_message_id=message_id)
+            await db.update(v.slug, tg_message_id=message_id)
             await db.log_event("shown", v.slug, score=v.score, audit=True)
-        elif v.status == "rejected":
+            note = "Записал. Карточка ниже"
+        elif not v.assessment and await db.update_if_status(
+            v.slug, "rejected", status="queued", stage="forced", attempts=0
+        ):
             # Оценки нет (отсев до неё): оценка и карточка в очереди, без отсева.
-            await db.update(v.slug, status="queued", stage="forced", attempts=0)
             note = "Записал. Оценю и пришлю карточку"
         b.button(text="❗ Зря отсеян", callback_data="nop")
         await cb.message.edit_reply_markup(reply_markup=b.as_markup())

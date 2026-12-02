@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -272,9 +273,12 @@ class Database:
             row = await cur.fetchone()
         return Vacancy.from_row(row) if row else None
 
-    async def next_queued(self) -> Vacancy | None:
+    async def next_queued(self, exclude: Collection[str] = ()) -> Vacancy | None:
+        """Самая старая вакансия в очереди, кроме exclude (на них только что упала обработка)."""
+        marks = ", ".join("?" * len(exclude))
+        where = f" AND slug NOT IN ({marks})" if exclude else ""
         async with self.conn.execute(
-            "SELECT * FROM vacancies WHERE status = 'queued' ORDER BY created_at LIMIT 1"
+            f"SELECT * FROM vacancies WHERE status = 'queued'{where} ORDER BY created_at LIMIT 1", tuple(exclude)
         ) as cur:
             row = await cur.fetchone()
         return Vacancy.from_row(row) if row else None
@@ -315,6 +319,16 @@ class Database:
         )
         await self.conn.commit()
 
+    async def update_if_status(self, slug: str, expected: str, **fields: Any) -> bool:
+        """Обновляет, только если статус всё ещё expected. Два нажатия одной кнопки не делают дело дважды."""
+        fields["updated_at"] = now_iso()
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        cur = await self.conn.execute(
+            f"UPDATE vacancies SET {cols} WHERE slug = ? AND status = ?", (*fields.values(), slug, expected)
+        )
+        await self.conn.commit()
+        return cur.rowcount == 1
+
     # --- RU-метки компаний ---
 
     async def company_label(self, name: str | None) -> dict[str, str] | None:
@@ -338,8 +352,17 @@ class Database:
         await self.conn.commit()
 
     async def seed_companies(self, items: list[dict[str, str]]) -> None:
+        """Сид из known_companies.json: правка файла обновляет прежний сид, но не решения владельца и LinkedIn."""
         for item in items:
-            await self.set_company(item["name"], item["ru_label"], source="seed", override=False)
+            if not item["name"].strip():
+                continue
+            await self.conn.execute(
+                """INSERT INTO companies (key, name, ru_label, source, updated_at) VALUES (?, ?, ?, 'seed', ?)
+                   ON CONFLICT(key) DO UPDATE SET name = excluded.name, ru_label = excluded.ru_label,
+                   updated_at = excluded.updated_at WHERE companies.source = 'seed'""",
+                (company_key(item["name"]), item["name"].strip(), item["ru_label"], now_iso()),
+            )
+        await self.conn.commit()
 
     # --- пакеты отклика ---
 

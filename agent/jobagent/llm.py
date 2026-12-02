@@ -62,9 +62,14 @@ _CONFIG_400 = re.compile(
 )
 
 
+_MODERATION = re.compile(r"flagged|moderation", re.IGNORECASE)
+
+
 def config_error(e: anthropic.APIStatusError) -> bool:
     """Ошибка настройки, а не вакансии: модели нет (404), ключу запрещено (403, лимит ключа OpenRouter),
     неверное имя модели или параметр (400). Такая ошибка повторится на любой вакансии."""
+    if e.status_code == 403 and _MODERATION.search(str(e)):
+        return False  # модерация OpenRouter отклонила текст конкретной вакансии
     if e.status_code in (403, 404):
         return True
     return e.status_code == 400 and bool(_CONFIG_400.search(str(e)))

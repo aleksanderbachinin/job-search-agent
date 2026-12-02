@@ -1119,3 +1119,93 @@ async def test_pipeline_success_resets_fail_streak(db):
         await db.upsert_card(card, [], source="webhook")
         await p.process_safely(await db.get(card["slug"]))
     assert not any("подряд" in a for a in sink.alerts)
+
+
+async def test_pipeline_poison_vacancies_do_not_block_queue(db):
+    # Две вакансии всегда падают: очередь не встаёт на паузу «сбой системы», третья доходит до бота,
+    # а сломанные уходят в error, а не крутятся раз в час вечно.
+    class Poison(FakeScorer):
+        async def triage(self, card):
+            if card["vacancy_id"] in (4000, 4001):
+                raise RuntimeError("модель отказалась")
+            return await super().triage(card)
+
+    slugs = []
+    for i in range(3):
+        card = {**CARD, "vacancy_id": 4000 + i, "slug": f"{4000 + i}-pm"}
+        await db.upsert_card(card, [], source="webhook")
+        slugs.append(card["slug"])
+    sink = FakeSink()
+    p = Pipeline(db, FakeHirify(detail()), Poison(score=5), sink, 4, 7)
+    for _ in range(30):
+        v = await p.next_vacancy()
+        if v is None:
+            break
+        await p.process_safely(v)
+    statuses = [(await db.get(s)).status for s in slugs]
+    assert statuses == ["error", "error", "shown"]
+    assert not any("подряд" in a for a in sink.alerts)
+
+
+async def test_pipeline_streak_pause_rotates_probe(db):
+    from jobagent.pipeline import CREDIT_WAIT_SEC
+
+    class Broken(FakeScorer):
+        async def triage(self, card):
+            raise RuntimeError("boom")
+
+    for i in range(5):
+        await db.upsert_card({**CARD, "vacancy_id": 5000 + i, "slug": f"{5000 + i}-pm"}, [], source="webhook")
+    sink = FakeSink()
+    p = Pipeline(db, FakeHirify(detail()), Broken(), sink, 4, 7)
+    probed = []
+    for _ in range(10):
+        v = await p.next_vacancy()
+        probed.append(v.slug)
+        await p.process_safely(v)
+    # Пять разных вакансий подряд, потом по кругу; попытки на паузе не тратятся.
+    assert probed[:5] == [f"{5000 + i}-pm" for i in range(5)]
+    assert p.paused == "streak"
+    assert [(await db.get(f"{5000 + i}-pm")).status for i in range(5)] == ["queued"] * 5
+    assert sum("подряд" in a for a in sink.alerts) == 1
+    assert await p.process_safely(await p.next_vacancy()) == CREDIT_WAIT_SEC
+
+
+async def test_pipeline_foreign_team_veto_needs_foreign_label(db):
+    # Код вето «иностранная команда» без метки ❌ не отсеивает: это и был отсев без доказательств.
+    v, _, _ = await run_one(db, StopScorer(["foreign_team"], ru_label="hidden", score=4))
+    assert v.status == "shown"
+
+
+async def test_pipeline_does_not_remember_foreign_from_linkedin(db):
+    # Одна проверка LinkedIn могла найти не ту компанию: «не RU» навсегда не запоминаем.
+    research = FakeResearch(found={"people": [{"name": "John"}]})
+    await db.upsert_card(CARD, [], source="webhook")
+    english = detail(vacancy_language="en", description="Remote PM role. A/B tests required.")
+    p = Pipeline(db, FakeHirify(english), StopScorer([], ru_label="foreign"), FakeSink(), 4, 7, research=research)
+    await p.process_safely(await db.next_queued())
+    assert await db.company_label("remoteria") is None
+
+
+async def test_seed_updates_only_seed_labels(db):
+    await db.seed_companies([{"name": "Revolut", "ru_label": "indirect"}])
+    await db.set_company("Plata", "foreign", source="owner")
+    await db.seed_companies([{"name": "Revolut", "ru_label": "foreign"}, {"name": "Plata", "ru_label": "confirmed"}])
+    assert await db.company_label("revolut") == {"ru_label": "foreign", "source": "seed"}
+    assert (await db.company_label("plata"))["ru_label"] == "foreign"
+
+
+async def test_forced_vacancy_removed_from_hirify_is_rejected_as_gone(db):
+    await db.upsert_card(CARD, [], source="webhook")
+    await db.update(CARD["slug"], stage="forced")
+
+    from jobagent.hirify import HirifyError
+
+    class Gone(FakeHirify):
+        async def read_vacancy(self, vacancy_id):
+            raise HirifyError(404, "not_found", "Vacancy not found.")
+
+    p = Pipeline(db, Gone(detail()), FakeScorer(score=5), FakeSink(), 4, 7)
+    await p.process_safely(await db.next_queued())
+    v = await db.get(CARD["slug"])
+    assert v.status == "rejected" and v.stage == "gone"

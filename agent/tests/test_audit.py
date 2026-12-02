@@ -96,3 +96,20 @@ async def test_audit_miss_without_assessment_is_scored_and_shown_bypassing_filte
     v = await db.get(card["slug"])
     # Владелец попросил показать: ни отсев по карточке, ни низкая оценка не мешают.
     assert v.status == "shown" and scorer.assessed == 1 and len(sink.cards) == 1
+
+
+async def test_audit_miss_twice_sends_one_card(db):
+    card = await rejected(db, 1, "score", score=3, with_assessment=True)
+    h = Harness(db, None)
+    await h.press(f"lb:{card['vacancy_id']}:miss")
+    await h.press(f"lb:{card['vacancy_id']}:miss")
+    cards = [m for m in h.sent(SendMessage) if "Product Manager" in (m.text or "")]
+    assert len(cards) == 1
+    assert sum(1 for e in await events(db) if e[0] == "shown") == 1
+
+
+async def test_update_if_status_changes_only_matching_row(db):
+    card = await rejected(db, 1, "score", score=3, with_assessment=True)
+    assert await db.update_if_status(card["slug"], "rejected", status="shown") is True
+    assert await db.update_if_status(card["slug"], "rejected", status="shown") is False
+    assert (await db.get(card["slug"])).status == "shown"

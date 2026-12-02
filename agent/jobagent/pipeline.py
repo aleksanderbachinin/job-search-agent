@@ -71,9 +71,18 @@ class Pipeline:
         # Вакансии, на которых подряд упала обработка; успех обнуляет.
         self.fail_streak: list[str] = []
 
+    async def next_vacancy(self) -> Vacancy | None:
+        """Следующая вакансия. Те, на которых только что упала обработка, идут в конец: одна сломанная
+        вакансия не держит очередь, а на паузе пробы идут по кругу."""
+        recent = list(dict.fromkeys(reversed(self.fail_streak)))
+        for n in range(len(recent), 0, -1):
+            if v := await self.db.next_queued(exclude=recent[:n]):
+                return v
+        return await self.db.next_queued()
+
     async def run_forever(self) -> None:
         while True:
-            v = await self.db.next_queued()
+            v = await self.next_vacancy()
             if v is None:
                 self.wake.clear()
                 try:
@@ -91,8 +100,12 @@ class Pipeline:
             await self.process(v)
             self.fail_streak.clear()
             if self.paused:
-                self.paused = None
-                await self.sink.alert("Claude API снова отвечает, продолжаю разбирать очередь.")
+                was, self.paused = self.paused, None
+                await self.sink.alert(
+                    "Обработка снова идёт, продолжаю разбирать очередь."
+                    if was == "streak"
+                    else "Claude API снова отвечает, продолжаю разбирать очередь."
+                )
             return 0
         except anthropic.BadRequestError as e:
             if out_of_credits(e):
@@ -172,9 +185,10 @@ class Pipeline:
 
     async def _fail(self, v: Vacancy, e: Exception) -> float:
         self.fail_streak.append(v.slug)
-        if self.paused == "streak" or (
-            len(self.fail_streak) >= FAIL_STREAK_PAUSE and len(set(self.fail_streak)) > 1
-        ):
+        # Пауза — когда падают разные вакансии подряд. Вакансия, упавшая на паузе больше MAX_ATTEMPTS раз
+        # (пробы идут по кругу), всё же тратит попытки: иначе сломанная вакансия держит паузу вечно.
+        streak = len(set(self.fail_streak)) >= FAIL_STREAK_PAUSE or self.paused == "streak"
+        if streak and self.fail_streak.count(v.slug) <= MAX_ATTEMPTS:
             log.warning("Сбой %d раз подряд на разных вакансиях, %s остаётся в очереди", len(self.fail_streak), v.slug)
             await self._pause_alert(
                 "streak",
@@ -260,25 +274,36 @@ class Pipeline:
         return detail, company
 
     @staticmethod
-    def _vetoes(stops: list[str], feeds: list[dict], known: dict | None) -> list[str]:
-        """Стоп-факторы, которые отсеивают: в ленте ОАЭ формат и команда не отсев; метка владельца
-        «RU-компания» снимает вето «иностранная команда»."""
+    def _vetoes(stops: list[str], feeds: list[dict], known: dict | None, ru_label: str) -> list[str]:
+        """Стоп-факторы, которые отсеивают. «Иностранная команда» без метки ❌ не отсев (код без
+        доказательств), метка ❌ без кода тоже: владелец видит её в карточке. В ленте ОАЭ формат и
+        команда не отсев; метка владельца «RU-компания» снимает вето команды."""
+        if ru_label != "foreign":
+            stops = [s for s in stops if s != "foreign_team"]
         out = [s for s in dict.fromkeys(stops) if not (rules.uae_feed(feeds) and s in rules.UAE_EXEMPT_STOPS)]
         if known and known["source"] == "owner" and known["ru_label"] != "foreign":
             out = [s for s in out if s != "foreign_team"]
         return out
 
     async def _remember_company(self, company: str | None, detail: dict, ru_label: str) -> None:
-        """Вывод по данным LinkedIn запоминается для компании, если метки ещё нет."""
-        if company and detail.get("linkedin_research") and ru_label in ("confirmed", "foreign"):
+        """RU-компания по данным LinkedIn запоминается, если метки ещё нет. «Не RU» не запоминается:
+        поиск мог найти другую компанию с тем же именем, а метка навсегда отсеивала бы её вакансии."""
+        if company and detail.get("linkedin_research") and ru_label == "confirmed":
             await self.db.set_company(company, ru_label, source="linkedin", override=False)
 
-    async def _prepare_forced(self, v: Vacancy) -> tuple[dict, str | None]:
+    async def _prepare_forced(self, v: Vacancy) -> tuple[dict, str | None] | None:
         detail = v.detail
         if not detail:
             if v.vacancy_id is None:
                 raise ValueError(f"Нет vacancy_id для {v.slug}")
-            detail = await self.hirify.read_vacancy(v.vacancy_id)
+            try:
+                detail = await self.hirify.read_vacancy(v.vacancy_id)
+            except HirifyError as e:
+                if e.status == 404:
+                    await self.reject(v, "gone", "вакансия удалена с Hirify")
+                    await self.sink.alert(f"«{v.title}» не оценю: вакансию уже удалили с Hirify.")
+                    return None
+                raise
         company = detail.get("company")
         if known := await self.db.company_label(company):
             detail["known_company"] = known
@@ -288,7 +313,9 @@ class Pipeline:
     async def process(self, v: Vacancy) -> None:
         forced = v.stage == STAGE_FORCED
         if forced:
-            detail, company = await self._prepare_forced(v)
+            if (prepared := await self._prepare_forced(v)) is None:
+                return
+            detail, company = prepared
         elif v.stage == STAGE_SCORING and v.detail:
             detail = v.detail
             company = detail.get("company")
@@ -305,7 +332,9 @@ class Pipeline:
         await self._remember_company(company, detail, assessment.ru_label)
         if forced:
             return await self._show(v, assessment.score)
-        if stops := self._vetoes(assessment.stop_factors, v.feeds, detail.get("known_company")):
+        if stops := self._vetoes(
+            assessment.stop_factors, v.feeds, detail.get("known_company"), assessment.ru_label
+        ):
             labels = ", ".join(rules.STOP_FACTORS.get(s, s) for s in stops)
             return await self.reject(v, stops[0], f"{assessment.score}/5, стоп-фактор: {labels}. {assessment.verdict}")
         if assessment.score < self.min_score:

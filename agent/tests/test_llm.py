@@ -90,6 +90,7 @@ def test_usage_cost_free_openrouter_model_is_zero():
     [
         (404, "No endpoints found for anthropic/claude-haiku-5.5", True),
         (403, "Key limit exceeded", True),
+        (403, "Input was flagged by moderation: violence", False),
         (400, "anthropic/claude-sonet-5.5 is not a valid model ID", True),
         (400, "model: claude-x does not exist", True),
         (400, "Unsupported parameter: output_config.effort", True),
