@@ -264,6 +264,7 @@ def render_stats(
         "score": "оценка ниже порога",
         "foreign": "иностранная команда",
         "gone": "удалена с Hirify",
+        "duplicate": "дубль из другого источника",
         **{code: f"стоп-фактор: {name}" for code, name in rules.STOP_FACTORS.items()},
     }
     lines = [f"<b>Воронка {escape(period)}</b>", f"Получено: {received}"]

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime, timedelta
 from dataclasses import asdict
 from typing import Protocol
 
 import anthropic
 
-from . import facancy, rules
+from . import dedup, facancy, rules
 from .db import Database, Vacancy, company_key
 from .hirify import HirifyClient, HirifyError
 from .llm import config_error, out_of_credits, rate_limit_wait
@@ -213,6 +214,20 @@ class Pipeline:
     async def company_skipped(self, company: str | None) -> bool:
         return bool(company) and company_key(company) in await self.db.skipped_companies()
 
+    async def duplicate_of(self, v: Vacancy, detail: dict) -> Vacancy | None:
+        """Разобранная копия этой вакансии из другого источника (Hirify и Facancy) за WINDOW_DAYS."""
+        if not detail.get("company"):
+            return None
+        since = (datetime.now(UTC) - timedelta(days=dedup.WINDOW_DAYS)).isoformat(timespec="seconds")
+        is_facancy = v.source == facancy.SOURCE
+        mine = {**detail, "title": detail.get("title") or v.title}
+        for other in await self.db.processed_since(since, facancy.SOURCE, same_source=not is_facancy):
+            theirs = {**(other.detail or {}), "title": (other.detail or {}).get("title") or other.title}
+            theirs.setdefault("company", other.company)
+            if dedup.is_duplicate(*((mine, theirs) if is_facancy else (theirs, mine))):
+                return other
+        return None
+
     async def _prepare(self, v: Vacancy) -> tuple[dict, str | None] | None:
         """Правила, Haiku по карточке, полный текст, Haiku по тексту, LinkedIn. None — вакансия отсеяна."""
         if reason := rules.check_card(v.card, relocation=rules.format_exempt(v.feeds)):
@@ -250,6 +265,11 @@ class Pipeline:
         # Hirify скрывает компанию после пропуска, но вакансии, уже стоящие в очереди, доходят сюда.
         if await self.company_skipped(company):
             await self.reject(v, "company", f"компания {company} пропущена как неинтересная")
+            return None
+        # Та же вакансия из другого источника уже разобрана: вторая карточка не нужна.
+        if other := await self.duplicate_of(v, detail):
+            where = "Facancy" if other.source == facancy.SOURCE else "Hirify"
+            await self.reject(v, "duplicate", f"дубль {other.slug} из {where} ({other.status}): {other.title}")
             return None
 
         # До LinkedIn и Sonnet: явные стоп-факторы дешевле отсечь Haiku по тексту.
