@@ -289,7 +289,7 @@ def build_router(
         if is_hh_vacancy(v) or (url := apply_url(v)) is None:
             if revealed:
                 await redraw(cb, v)
-            why = "ведёт на hh.ru" if is_hh_vacancy(v) else "без формы на сайте (Telegram или почта)"
+            why = "ведёт на hh.ru" if is_hh_vacancy(v) else "без формы на сайте компании (Telegram, почта или площадка вакансий)"
             await cb.answer(f"Контакт {why}: откликайтесь по нему сами", show_alert=True)
             return
         job_id, new = await db.chrome_request(v.slug, url)

@@ -105,6 +105,7 @@ CREATE INDEX IF NOT EXISTS chrome_jobs_status ON chrome_jobs(status);
 
 # Запрос отклика через Chrome ещё в работе: повторное нажатие кнопки не ставит второй.
 CHROME_ACTIVE = ("requested", "claimed", "building", "filling")
+CHROME_STALE = timedelta(hours=1)
 
 PACKAGE_FIELDS = {"status", "path", "tg_message_id"}
 
@@ -411,24 +412,32 @@ class Database:
 
     async def chrome_request(self, slug: str, url: str) -> tuple[int, bool]:
         """Ставит запрос отклика через Chrome. Возвращает (id, новый ли). Пока прежний запрос по этой
-        вакансии в работе, второй не ставится."""
+        вакансии в работе, второй не ставится. Взятый Mac запрос без вестей больше часа (Mac уснул,
+        оборвался туннель) считается неудачным, и нажатие ставит новый."""
+        ts = now_iso()
+        await self.conn.execute(
+            "UPDATE chrome_jobs SET status = 'failed', note = 'Mac не ответил за час', updated_at = ?"
+            " WHERE slug = ? AND status IN ('claimed', 'building', 'filling') AND updated_at < ?",
+            (ts, slug, (datetime.now(UTC) - CHROME_STALE).isoformat(timespec="seconds")),
+        )
         marks = ", ".join("?" * len(CHROME_ACTIVE))
+        # Одним запросом: двойное нажатие не ставит двух заявок.
+        async with self.conn.execute(
+            "INSERT INTO chrome_jobs (slug, status, url, created_at, updated_at)"
+            f" SELECT ?, 'requested', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM chrome_jobs WHERE slug = ? AND status IN ({marks}))"
+            " RETURNING id",
+            (slug, url, ts, ts, slug, *CHROME_ACTIVE),
+        ) as cur:
+            row = await cur.fetchone()
+        await self.conn.commit()
+        if row:
+            return row[0], True
         async with self.conn.execute(
             f"SELECT id FROM chrome_jobs WHERE slug = ? AND status IN ({marks}) ORDER BY id LIMIT 1",
             (slug, *CHROME_ACTIVE),
         ) as cur:
-            row = await cur.fetchone()
-        if row:
-            return row[0], False
-        ts = now_iso()
-        async with self.conn.execute(
-            "INSERT INTO chrome_jobs (slug, status, url, created_at, updated_at) VALUES (?, 'requested', ?, ?, ?)"
-            " RETURNING id",
-            (slug, url, ts, ts),
-        ) as cur:
             (job_id,) = await cur.fetchone()
-        await self.conn.commit()
-        return job_id, True
+        return job_id, False
 
     async def chrome_claim(self) -> dict[str, Any] | None:
         """Самый старый запрос в статусе requested переходит в claimed и возвращается; иначе None."""
@@ -460,7 +469,7 @@ class Database:
         cur = await self.conn.execute(
             "UPDATE chrome_jobs SET status = 'requested', updated_at = ?"
             " WHERE status = 'claimed' AND updated_at < ?",
-            (now_iso(), (datetime.now(UTC) - timedelta(hours=1)).isoformat(timespec="seconds")),
+            (now_iso(), (datetime.now(UTC) - CHROME_STALE).isoformat(timespec="seconds")),
         )
         await self.conn.commit()
         return cur.rowcount

@@ -29,6 +29,13 @@ log = logging.getLogger(__name__)
 # Хосты hh: hh.ru, spb.hh.ru, hh.kz, headhunter.ge и т.п.
 HH_HOST = re.compile(r"(^|\.)(hh\.(ru|kz|uz|by)|headhunter\.(ru|kz|ge|by))$", re.IGNORECASE)
 HH_FEED = re.compile(r"hh\.ru|headhunter", re.IGNORECASE)
+# Площадки, где владелец залогинен и кнопка «Откликнуться» отправляет отклик в один клик: туда агента
+# не пускаем, откликается владелец сам. Ссылка на такую площадку — не форма на сайте компании.
+JOB_BOARDS = re.compile(
+    r"(^|\.)(hirify\.me|facancy\.ru|linkedin\.com|getmatch\.ru|habr\.com|superjob\.ru|rabota\.ru|zarplata\.ru"
+    r"|trudvsem\.ru|geekjob\.ru|djinni\.co|indeed\.com|glassdoor\.com|wellfound\.com|t\.me|telegram\.me)$",
+    re.IGNORECASE,
+)
 
 # Статусы, которые сообщает Mac. filled и failed: итог, о нём пишем в бот.
 WORKER_STATUSES = {"building", "filling", "filled", "failed"}
@@ -63,14 +70,16 @@ def is_hh_vacancy(v: Vacancy) -> bool:
     """Вакансия с hh.ru: из ленты hh в Hirify или ссылка отклика ведёт на hh."""
     if any(HH_FEED.search(str(f.get("name") or "")) for f in v.feeds):
         return True
-    return any(is_hh_url(u) for u in http_contacts(v.detail))
+    urls = [*http_contacts(v.detail), (v.detail or {}).get("url"), (v.card or {}).get("url")]
+    return any(is_hh_url(u) for u in urls)
 
 
 def apply_url(v: Vacancy) -> str | None:
-    """Страница отклика для Chrome: первая ссылка контакта не на hh и не в Telegram. None: формы нет."""
+    """Страница отклика для Chrome: первая ссылка контакта на сайт компании или её ATS, не на hh,
+    не в Telegram и не на площадку вакансий. None: такой формы нет."""
     for url in http_contacts(v.detail):
         host = urlparse(url).hostname or ""
-        if is_hh_url(url) or host in ("t.me", "telegram.me"):
+        if is_hh_url(url) or JOB_BOARDS.search(host):
             continue
         return url
     return None
@@ -112,7 +121,7 @@ def chrome_router(db: Database, token: str, notify: Notify) -> APIRouter:
 
     def check(authorization: str | None) -> None:
         given = (authorization or "").removeprefix("Bearer ").strip()
-        if not token or not hmac.compare_digest(given, token):
+        if not token or not hmac.compare_digest(given.encode(), token.encode()):
             raise HTTPException(status_code=401, detail="bad token")
 
     @router.post("/jobs/claim")
