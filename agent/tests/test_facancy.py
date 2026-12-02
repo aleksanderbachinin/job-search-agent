@@ -98,6 +98,12 @@ def test_title_filter(title, keep):
         ("<p>В финтех-компанию ищут Директора по продуктовому маркетингу.</p>", None),
         ("<p>В международную AI-first компанию на стыке AdTech и FinTech ищут Head of Ops.</p>", None),
         ("<p>Ищем продакта в команду.</p>", None),
+        # Общие слова — не компания: пропуск «Компания неинтересна» отсеивал бы всё с «AI».
+        ("<p>Стартап в сфере AI ищет продакта.</p>", None),
+        ("<p>Компания в сфере FinTech ищет CPO.</p>", None),
+        ("<p>Компания ищет CPO.</p>", None),
+        ("<p>Платформа Get Курс ищет продакта.</p>", "Get Курс"),
+        ("<p>В Банк Уралсиб требуется директор.</p>", "Банк Уралсиб"),
     ],
 )
 def test_company_from_first_sentence(text, company):
@@ -186,7 +192,7 @@ async def test_poll_queues_only_matching_titles_newer_than_since(db):
 
     # Страница 2 целиком старше since: дальше не листаем.
     assert client.requested == [1, 2]
-    assert stats == {"pages": 2, "fetched": 6, "kept": 2, "added": 2}
+    assert stats == {"pages": 2, "fetched": 6, "kept": 2, "added": 2, "broken": 0}
     v = await db.get("facancy-372181")
     assert v.status == "queued" and v.source == "facancy" and v.vacancy_id == -372181
     assert v.company == "Uzum" and v.detail["contact"]["contacts"]
@@ -216,6 +222,33 @@ async def test_outdated_vacancies_are_skipped(db):
         max_pages=1, delay=0,
     )
     assert stats["kept"] == 0 and await db.get("facancy-372181") is None
+
+
+async def test_broken_item_is_skipped_not_fatal(db):
+    good = fresh(by_title("Senior Product Manager"))
+    broken = {**fresh(by_title("Product manager (AI")), "id": None}
+    stats = await poll(
+        db, FakeClient({1: [broken, good]}), since=datetime.now(UTC) - timedelta(days=1), max_pages=1, delay=0
+    )
+    assert stats["added"] == 1 and stats["broken"] == 1 and await db.get("facancy-372181")
+
+
+async def test_poll_forever_never_spins_without_pause(monkeypatch, db):
+    sleeps = []
+
+    async def fake_sleep(sec):
+        sleeps.append(sec)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(facancy.asyncio, "sleep", fake_sleep)
+    alerts = []
+
+    async def alert(text):
+        alerts.append(text)
+
+    with pytest.raises(RuntimeError):
+        await facancy.poll_forever(db, FakeClient({}), 0, 1, 1, lambda: None, alert)
+    assert sleeps and sleeps[0] >= facancy.MIN_HOURS * 3600
 
 
 async def test_empty_first_page_is_an_error_not_silence(db):

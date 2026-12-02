@@ -449,3 +449,20 @@ def test_gold_file_loaded_by_slug_or_vacancy_id(tmp_path):
     f.write_text(json.dumps({"items": [{"slug": "5-mid", "expect": "pass"}, {"vacancy_id": 6, "expect": "reject"}]}))
     gold = evals.load_gold(f)
     assert gold == {"5-mid": "pass", 6: "reject"}
+
+
+def test_prefilter_pool_skips_facancy_rows_rejected_before_full_text():
+    # У вакансий Facancy текст есть с приёма: отсеянные правилами или Haiku по карточке до prefilter
+    # в работе не доходят, и в выборке его eval им не место.
+    from jobagent.db import Vacancy
+    from jobagent.evals import select
+
+    def v(slug, status, stage):
+        return Vacancy(
+            slug=slug, vacancy_id=None, title="Product Manager", company=None, feeds=[], card={"title": "Product Manager"},
+            detail={"title": "Product Manager", "description": "x"}, assessment=None, score=None, status=status,
+            stage=stage, reason=None, source="facancy", attempts=0, tg_message_id=None, tracker_id=None,
+        )
+
+    pool = select("prefilter", [v("a", "rejected", "triage"), v("b", "rejected", "prefilter"), v("c", "shown", None)])
+    assert [x.slug for x in pool] == ["b", "c"]

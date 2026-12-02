@@ -59,8 +59,16 @@ FOREIGN_CITY = re.compile(r"\((?!Росси)[^)]+\)")
 REMOTE_LEAD = re.compile(r"^вакансия на удал[её]нке\.?\s*", re.IGNORECASE)
 COMPANY_IN = re.compile(r"^(?:В|Во|На)\s+(.{2,90}?)\s+(?:ищут|ищет|требуется|требуются|в поиске|открыт)")
 COMPANY_FIRST = re.compile(r"^(.{2,90}?)\s+(?:в поиске|ищет|ищут|приглашает)")
-# Служебные слова перед хвостом с заглавной: «компанию на стыке AdTech и FinTech» — компания не названа.
-COMPANY_GLUE = {"и", "на", "с", "для", "стыке", "из", "по", "от"}
+# Служебные слова перед хвостом с заглавной: «компанию на стыке AdTech и FinTech», «стартап в сфере AI» —
+# компания не названа, «AI» и «FinTech» не название.
+COMPANY_GLUE = {
+    "и", "в", "во", "на", "с", "для", "стыке", "из", "по", "от",
+    "сфере", "области", "сегменте", "индустрии", "отрасли", "рынке", "нише",
+}
+# Родовое слово в начале хвоста: «Платформа Get Курс» → Get Курс.
+GENERIC_LEAD = {"платформа", "компания", "команда", "сервис", "стартап", "проект", "группа", "холдинг"}
+# Опрос не чаще: FACANCY_HOURS=0 иначе крутил бы запросы без паузы.
+MIN_HOURS = 0.25
 
 ParsedVacancy = tuple[dict[str, Any], dict[str, Any]]
 
@@ -109,7 +117,10 @@ def _name_tail(phrase: str) -> str | None:
         if word.lower() in COMPANY_GLUE:
             return None
         break
-    return " ".join(reversed(out)) or None
+    out.reverse()
+    while out and out[0].lower() in GENERIC_LEAD:
+        out.pop(0)
+    return " ".join(out) or None
 
 
 def company_from(text_html: str) -> str | None:
@@ -213,7 +224,7 @@ async def poll(
 
     Возвращает счётчики: pages, fetched, kept (подошло по названию), added (новых в очереди).
     """
-    stats = {"pages": 0, "fetched": 0, "kept": 0, "added": 0}
+    stats = {"pages": 0, "fetched": 0, "kept": 0, "added": 0, "broken": 0}
     for page in range(1, max_pages + 1):
         if page > 1:
             await asyncio.sleep(delay)
@@ -234,8 +245,14 @@ async def poll(
                 continue
             if not title_matches(raw.get("title") or ""):
                 continue
+            try:
+                card, detail = to_vacancy(raw)
+            except (KeyError, TypeError, ValueError) as e:
+                # Одна битая вакансия не должна ронять каждый следующий опрос.
+                stats["broken"] += 1
+                log.warning("Вакансия Facancy не разобралась (%r): %s", raw.get("id"), e)
+                continue
             stats["kept"] += 1
-            card, detail = to_vacancy(raw)
             if await db.upsert_card(card, [FEED], source=SOURCE, detail=detail):
                 stats["added"] += 1
         # Закреплённая старая вакансия наверху не обрывает опрос: стоп, когда новых на странице нет.
@@ -286,4 +303,4 @@ async def poll_forever(
                     f"Опрос Facancy не удаётся {failures} раза подряд: {str(e)[:300]}\n"
                     "Сайт недоступен или поменял разметку. Вакансии Hirify идут как обычно."
                 )
-        await asyncio.sleep(every_hours * 3600)
+        await asyncio.sleep(max(every_hours, MIN_HOURS) * 3600)

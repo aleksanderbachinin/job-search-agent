@@ -103,6 +103,10 @@ async def load_vacancies(db_path: Path) -> list[Vacancy]:
         await conn.close()
 
 
+# Ступени отсева до полного текста: вакансия, отсеянная на них, до prefilter не доходит.
+PRE_TEXT_STAGES = {"already", "rules", "triage"}
+
+
 def select(step: str, vacancies: list[Vacancy], limit: int | None = None) -> list[Vacancy]:
     """Какие вакансии видит шаг.
 
@@ -118,7 +122,11 @@ def select(step: str, vacancies: list[Vacancy], limit: int | None = None) -> lis
         if step == "triage":
             pool = [v for v in vacancies if v.status != "baseline" and not card_reject(v)]
         else:
-            pool = [v for v in vacancies if v.detail and not rules_reject(v)]
+            # Текст Facancy есть с приёма, и у отсеянных до него: таких prefilter в работе не видит.
+            pool = [
+                v for v in vacancies
+                if v.detail and not rules_reject(v) and not (v.status == "rejected" and v.stage in PRE_TEXT_STAGES)
+            ]
         if limit is None:
             return pool
         groups = {b: [v for v in pool if bucket_of(label_of(v)) == b] for b in BUCKETS}
