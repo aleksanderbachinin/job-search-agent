@@ -301,7 +301,7 @@ class Database:
                 WHERE source {op} ? AND created_at >= ? AND company IS NOT NULL AND detail IS NOT NULL
                   AND (status IN ('shown', 'applied', 'skipped')
                        OR (status = 'rejected'
-                           AND COALESCE(stage, '') NOT IN ('rules', 'triage', 'already', 'gone', 'duplicate')))
+                           AND COALESCE(stage, '') NOT IN ('rules', 'triage', 'already', 'gone', 'stale', 'duplicate')))
                 ORDER BY created_at""",
             (source, since),
         ) as cur:

@@ -104,7 +104,7 @@ async def load_vacancies(db_path: Path) -> list[Vacancy]:
 
 
 # Ступени отсева до полного текста: вакансия, отсеянная на них, до prefilter не доходит.
-PRE_TEXT_STAGES = {"already", "rules", "triage"}
+PRE_TEXT_STAGES = {"already", "rules", "triage", "duplicate"}
 
 
 def select(step: str, vacancies: list[Vacancy], limit: int | None = None) -> list[Vacancy]:

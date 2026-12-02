@@ -64,9 +64,9 @@ def test_same_vacancy_rewritten_title_is_duplicate():
 
 
 def test_cyrillic_cpo_matches_and_company_quotes_ignored():
-    text = "Ищем СРО, который будет отвечать за развитие гостеха: стратегия, команда, метрики, рост выручки. " * 3
-    f = fac_detail("СРО в IT-компанию DocsInBox", text, company="DocsInBox")
-    h = hir_detail("СРО/Head of Product (B2B)", text, company="«DocsInBox»")
+    assert dedup.title_tokens("СРО") == dedup.title_tokens("CPO") == {"cpo"}
+    f = fac_detail("СРО в IT-компанию DocsInBox", ADS, company="DocsInBox")
+    h = hir_detail("СРО/Head of Product (B2B)", ADS, company="«DocsInBox»")
     assert dedup.is_duplicate(f, h)
 
 
@@ -209,3 +209,24 @@ async def test_forced_vacancy_skips_duplicate_check(db):
     p = pipeline(db)
     await p.process_safely(await db.get(slug))
     assert (await db.get(slug)).status == "shown"
+
+
+def test_generic_title_with_shared_company_block_is_not_merged():
+    # «Middle Product Manager» входит в любое PM-название; общий блок о компании даёт до 0,27-0,37.
+    f = {"title": "Middle Product Manager B2C в маркетплейс Playerok", "company": "Playerok", "description": ABOUT + ADS}
+    h = {"title": "Middle Product Manager", "company": "Playerok", "description": ABOUT + BILLING}
+    assert not dedup.is_duplicate(f, h)
+
+
+def test_short_text_contained_in_long_one_is_not_enough():
+    f = {"title": "Product Manager в сервис Циан", "company": "Циан", "description": "Ищем продакта. Подробности по ссылке"}
+    h = {"title": "Product Manager (Billing)", "company": "Циан", "description": "Ищем продакта. Подробности по ссылке. " + BILLING}
+    assert not dedup.is_duplicate(f, h)
+
+
+async def test_stale_copy_does_not_count(db):
+    # Hirify-копию отсеяли как старую, модель её не оценивала: свежую копию с Facancy оцениваем.
+    await add_hirify(db, status="rejected", stage="stale")
+    slug = await add_facancy(db)
+    await pipeline(db).process_safely(await db.get(slug))
+    assert (await db.get(slug)).stage != "duplicate"

@@ -5,7 +5,7 @@ Slug у источников разный, поэтому сравниваем �
 - компания одна и та же (без регистра и кавычек);
 - текст совпадает наполовину (Hirify переписывает названия: «Руководитель продуктового юнита» у
   него «Product Lead (Gig Economy)»), или название роли с Facancy целиком входит в название Hirify
-  (или наоборот) и текст совпадает хотя бы на пятую часть. У дублей текст совпадал на 0,32-0,65.
+  (или наоборот), в нём есть не только общие слова, и текст совпадает хотя бы на 0,3. У дублей текст совпадал на 0,32-0,65.
   У разных ролей одной компании общий блок о компании даёт до 0,27, а название не совпадает
   (Playerok B2C и B2B, Циан Billing и Anti-Fraud).
 """
@@ -18,7 +18,16 @@ from typing import Any
 # Окно, в котором ищем копию: вакансию, перевыложенную через месяц, оцениваем заново.
 WINDOW_DAYS = 14
 TEXT_ALONE = 0.5
-TEXT_WITH_TITLE = 0.2
+TEXT_WITH_TITLE = 0.3
+# Короткий текст («Ищем продакта, подробности по ссылке») целиком входит в любой длинный: не судим.
+MIN_SHINGLES = 30
+# Слова, которые есть почти в любом продуктовом названии: роль только из них ничего не различает
+# («Middle Product Manager» входит в любое PM-название компании).
+GENERIC = {
+    "product", "manager", "owner", "lead", "head", "senior", "middle", "junior", "team", "chief", "officer",
+    "cpo", "pm", "po", "продукт", "продукта", "продуктов", "продакт", "менеджер", "владелец", "руководитель",
+    "старший", "ведущий", "главный", "директор", "по", "продукту",
+}
 SHINGLE = 3
 
 WORD = re.compile(r"[a-zа-яё0-9]+")
@@ -70,15 +79,21 @@ def text_similarity(a: str, b: str) -> float:
 
 
 def title_contained(facancy_title: str, hirify_title: str) -> bool:
+    """Роль Facancy входит в название Hirify (или наоборот), и в общей части есть не только общие слова."""
     a, b = title_tokens(facancy_role(facancy_title)), title_tokens(hirify_title)
-    return bool(a and b) and (a <= b or b <= a)
+    if not a or not b or not (a <= b or b <= a):
+        return False
+    return bool((a & b) - GENERIC)
 
 
 def is_duplicate(facancy_detail: dict[str, Any], hirify_detail: dict[str, Any]) -> bool:
     key = company_key(facancy_detail.get("company"))
     if not key or key != company_key(hirify_detail.get("company")):
         return False
-    sim = text_similarity(facancy_detail.get("description") or "", hirify_detail.get("description") or "")
+    fa, hi = facancy_detail.get("description") or "", hirify_detail.get("description") or ""
+    if min(len(_shingles(fa)), len(_shingles(hi))) < MIN_SHINGLES:
+        return False
+    sim = text_similarity(fa, hi)
     if sim >= TEXT_ALONE:
         return True
     return sim >= TEXT_WITH_TITLE and title_contained(
