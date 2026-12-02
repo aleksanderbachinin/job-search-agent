@@ -81,3 +81,8 @@ async def test_watchdog_alerts_once_per_problem_and_on_recovery(db):
     assert sent == ["нет карточек"]
     await health.watchdog_tick({}, Sink(), state)
     assert len(sent) == 2 and "снова" in sent[1]
+
+
+def test_config_summary_shows_facancy_switch():
+    assert "Facancy: опрос раз в 2 ч" in health.config_summary(Settings(), "abc", unevaluated=[])
+    assert "Facancy выключен" in health.config_summary(Settings(facancy=False), "abc", unevaluated=[])

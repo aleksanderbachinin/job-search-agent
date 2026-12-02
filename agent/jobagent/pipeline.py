@@ -9,7 +9,7 @@ from typing import Protocol
 
 import anthropic
 
-from . import rules
+from . import facancy, rules
 from .db import Database, Vacancy, company_key
 from .hirify import HirifyClient, HirifyError
 from .llm import config_error, out_of_credits, rate_limit_wait
@@ -226,16 +226,22 @@ class Pipeline:
             await self.reject(v, "triage", triage.reason)
             return None
 
-        if v.vacancy_id is None:
-            raise ValueError(f"Нет vacancy_id для {v.slug}")
-        try:
-            detail = await self.hirify.read_vacancy(v.vacancy_id)
-        except HirifyError as e:
-            # Пока вакансия ждала в очереди, её сняли с Hirify: отсев, а не сбой.
-            if e.status == 404:
-                await self.reject(v, "gone", "вакансия удалена с Hirify")
-                return None
-            raise
+        if v.source == facancy.SOURCE:
+            # Facancy отдаёт полный текст сразу со списком, он сохранён при приёме.
+            if not v.detail:
+                raise ValueError(f"Нет текста вакансии Facancy {v.slug}")
+            detail = dict(v.detail)
+        else:
+            if v.vacancy_id is None:
+                raise ValueError(f"Нет vacancy_id для {v.slug}")
+            try:
+                detail = await self.hirify.read_vacancy(v.vacancy_id)
+            except HirifyError as e:
+                # Пока вакансия ждала в очереди, её сняли с Hirify: отсев, а не сбой.
+                if e.status == 404:
+                    await self.reject(v, "gone", "вакансия удалена с Hirify")
+                    return None
+                raise
         company = detail.get("company")
         await self.db.update(v.slug, detail=detail, company=company)
         if rejection := rules.check_detail(detail, self.max_age_days):

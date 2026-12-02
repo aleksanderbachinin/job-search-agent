@@ -58,6 +58,13 @@ class Settings:
     reconcile_pages: int = 2
     reconcile_per_page: int = 50
     webhook_tolerance_sec: int = 900
+    # Второй источник вакансий рядом с Hirify: facancy.ru. FACANCY=0 выключает.
+    facancy: bool = True
+    facancy_hours: float = 2.0
+    # Предел страниц за опрос (по 10 вакансий): после простоя больше не догоняем.
+    facancy_max_pages: int = 15
+    # Первый опрос на новой базе берёт вакансии за столько последних дней.
+    facancy_first_days: float = 2.0
     host: str = "0.0.0.0"
     port: int = 8080
 
@@ -97,6 +104,10 @@ class Settings:
             reconcile_hours=float(env.get("RECONCILE_HOURS") or d.reconcile_hours),
             reconcile_pages=int(env.get("RECONCILE_PAGES") or d.reconcile_pages),
             webhook_tolerance_sec=int(env.get("WEBHOOK_TOLERANCE_SEC") or d.webhook_tolerance_sec),
+            facancy=env.get("FACANCY", "1").strip().lower() not in ("0", "false", "no", "off"),
+            facancy_hours=float(env.get("FACANCY_HOURS") or d.facancy_hours),
+            facancy_max_pages=int(env.get("FACANCY_MAX_PAGES") or d.facancy_max_pages),
+            facancy_first_days=float(env.get("FACANCY_FIRST_DAYS") or d.facancy_first_days),
             host=env.get("HOST", d.host),
             port=int(env.get("PORT") or d.port),
         )

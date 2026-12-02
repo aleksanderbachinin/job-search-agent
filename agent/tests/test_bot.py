@@ -445,3 +445,51 @@ async def test_other_skip_reasons_do_not_touch_company_label(db, h, hirify):
     await shown(db, company="Foodics")
     await h.press(f"sr:{VID}:terms")
     assert await db.company_label("Foodics") is None
+
+
+# --- вакансии Facancy ---
+# Поломки: кнопка шлёт в Hirify slug чужого сайта (ошибка или запись не той вакансии); кнопка
+# «Контакт» тратит раскрытие Hirify, хотя контакт уже есть; Hirify-вакансии перестают попадать в трекер.
+
+
+async def shown_facancy(db, **fields):
+    from jobagent import facancy
+    from test_facancy import by_title, fresh
+
+    card, d = facancy.to_vacancy(fresh(by_title("Senior Product Manager")))
+    await db.upsert_card(card, [facancy.FEED], source=facancy.SOURCE, status="shown", detail=d)
+    await db.update(card["slug"], **{"assessment": assessment().model_dump(), **fields})
+    return await db.get(card["slug"])
+
+
+async def test_facancy_applied_is_recorded_locally_without_hirify(db, h, hirify):
+    v = await shown_facancy(db)
+    await h.press(f"ap:{v.vacancy_id}")
+
+    assert hirify.calls == []
+    assert (await db.get(v.slug)).status == "applied"
+    assert await events(db) == [("applied", v.slug, None)]
+    assert "Facancy" in h.answer.text
+
+
+async def test_facancy_skip_and_stage_do_not_touch_hirify(db, h, hirify):
+    v = await shown_facancy(db, company="Uzum")
+    await h.press(f"sr:{v.vacancy_id}:company")
+    assert hirify.calls == []
+    assert ((await db.get(v.slug)).status, h.answer.text) == ("skipped", "Пропустил")
+
+    await db.update(v.slug, status="applied")
+    h.session.calls.clear()
+    await h.press(f"st:{v.vacancy_id}:interview")
+    assert hirify.calls == [] and (await db.get(v.slug)).stage == "interview"
+
+
+async def test_facancy_card_has_contact_link_and_never_reveals(db, h, hirify):
+    v = await shown_facancy(db)
+    await h.press(f"dt:{v.vacancy_id}")
+    assert ("📇 Откликнуться по контакту", None) in h.keyboard
+    assert all(not (data or "").startswith("ct:") for _, data in h.keyboard)
+
+    h.session.calls.clear()
+    await h.press(f"ct:{v.vacancy_id}")
+    assert hirify.calls == []

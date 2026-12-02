@@ -14,6 +14,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from .cards import DETAILS_HEADER, SKIP_REASONS, STAGES, contact_url, render_full, render_stats, vacancy_url
 from .db import Database, Vacancy
+from .facancy import SOURCE as FACANCY
 from .hirify import HirifyClient, HirifyError, tracker_id_from
 from .package_bot import PackageRunner, build_package_router
 
@@ -32,8 +33,15 @@ HELP = """Я присылаю вакансии из ваших фильтров 
 
 Раз в день в 10:00 МСК пришлю аудит: несколько отсеянных вакансий с кнопками ✅ Верно и ❗ Зря отсеял. «Зря отсеял» пришлёт карточку.
 
+Вакансии с Facancy (facancy.ru) приходят с контактом сразу, раскрывать его не нужно. В трекер Hirify и в его скрытые они не попадают: отметки остаются в боте.
+
 /stats — воронка за 7 дней и за всё время
 /stats 30 — за 30 дней"""
+
+
+def in_hirify(v: Vacancy) -> bool:
+    """Вакансия из Hirify: её можно записать в трекер и скрыть там. Вакансии Facancy в Hirify нет."""
+    return v.source != FACANCY
 
 
 def make_bot(token: str) -> Bot:
@@ -211,6 +219,9 @@ def build_router(db: Database, hirify: HirifyClient, owner_id: int, package_butt
             return
         detail = dict(v.detail or {})
         note = "Контакт уже раскрыт"
+        if detail.get("contact") is None and not in_hirify(v):
+            await cb.answer("Контакт в вакансии на Facancy: кнопка «Открыть»", show_alert=True)
+            return
         if detail.get("contact") is None:
             try:
                 data, meta = await hirify.reveal(v.vacancy_id)
@@ -237,11 +248,14 @@ def build_router(db: Database, hirify: HirifyClient, owner_id: int, package_butt
             return
         note = "Записал в трекер Hirify"
         tracker_id = v.tracker_id
-        try:
-            tracker_id = tracker_id_from(await hirify.track(slug=v.slug)) or tracker_id
-        except HirifyError as e:
-            log.warning("track failed for %s: %s", v.slug, e)
-            note = "Отметил у себя, но в трекер Hirify записать не удалось"
+        if not in_hirify(v):
+            note = "Отметил у себя: вакансия с Facancy, в трекер Hirify её не записать"
+        else:
+            try:
+                tracker_id = tracker_id_from(await hirify.track(slug=v.slug)) or tracker_id
+            except HirifyError as e:
+                log.warning("track failed for %s: %s", v.slug, e)
+                note = "Отметил у себя, но в трекер Hirify записать не удалось"
         await db.update(v.slug, status="applied", tracker_id=tracker_id)
         await db.log_event("applied", v.slug)
         await cb.message.edit_reply_markup(reply_markup=kb_status(v, "✅ Откликнулся", True, is_expanded(cb.message)))
@@ -271,7 +285,9 @@ def build_router(db: Database, hirify: HirifyClient, owner_id: int, package_butt
             return
         note = "Пропустил и скрыл в Hirify"
         try:
-            if code == "company":
+            if not in_hirify(v):
+                note = "Пропустил"
+            elif code == "company":
                 await hirify.hide_company(v.slug)
                 note = "Пропустил и скрыл все вакансии компании в Hirify"
             else:
@@ -347,7 +363,9 @@ def build_router(db: Database, hirify: HirifyClient, owner_id: int, package_butt
         hirify_stage, label = STAGES[code]
         note = "Обновил этап в трекере Hirify"
         try:
-            if v.tracker_id:
+            if not in_hirify(v):
+                note = "Отметил у себя: вакансии Facancy нет в трекере Hirify"
+            elif v.tracker_id:
                 await hirify.track(tracker_id=v.tracker_id, stage=hirify_stage)
             else:
                 await hirify.track(slug=v.slug, stage=hirify_stage)

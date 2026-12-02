@@ -22,6 +22,7 @@ from .config import AGENT_DIR, Settings
 from .db import Database
 from .facts import FactFileError
 from .health import config_summary, load_evaluated_models, unevaluated_models, watchdog_forever
+from .facancy import FacancyClient, poll_forever
 from .hirify import HirifyClient
 from .ingest import reconcile_forever, webhook_router
 from .llm import make_client
@@ -102,6 +103,7 @@ def create_app(settings: Settings) -> FastAPI:
     )
     db = Database(settings.db_path)
     hirify = HirifyClient(settings.hirify_api_key)
+    facancy_client = FacancyClient() if settings.facancy else None
     bot = make_bot(settings.telegram_bot_token)
     package_runner = make_package_runner(settings, bot, db)
     notifier = Notifier(bot, settings.telegram_owner_id, package_button=package_runner is not None)
@@ -150,6 +152,21 @@ def create_app(settings: Settings) -> FastAPI:
             asyncio.create_task(watchdog_forever(db, notifier), name="watchdog"),
             asyncio.create_task(audit_forever(db, bot, settings.telegram_owner_id), name="audit"),
         ]
+        if facancy_client:
+            tasks.append(
+                asyncio.create_task(
+                    poll_forever(
+                        db,
+                        facancy_client,
+                        settings.facancy_hours,
+                        settings.facancy_max_pages,
+                        settings.facancy_first_days,
+                        pipeline.wake.set,
+                        notifier.alert,
+                    ),
+                    name="facancy",
+                )
+            )
         log.info("Сервис запущен")
         summary = config_summary(settings, version, unevaluated_models(settings, load_evaluated_models()))
         log.info(summary.replace("\n", " | "))
@@ -166,6 +183,8 @@ def create_app(settings: Settings) -> FastAPI:
                     await t
             await bot.session.close()
             await hirify.aclose()
+            if facancy_client:
+                await facancy_client.aclose()
             if research:
                 await research.aclose()
             await db.close()

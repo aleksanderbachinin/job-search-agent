@@ -218,11 +218,17 @@ class Database:
         return n
 
     async def upsert_card(
-        self, card: dict[str, Any], feeds: list[dict[str, Any]], source: str, status: str = "queued"
+        self,
+        card: dict[str, Any],
+        feeds: list[dict[str, Any]],
+        source: str,
+        status: str = "queued",
+        detail: dict[str, Any] | None = None,
     ) -> bool:
         """Добавляет вакансию по карточке. Возвращает True, если вакансия новая.
 
         Для уже известной вакансии только дописывает фильтры, в которых она нашлась.
+        detail — полный текст, если источник отдаёт его сразу (Facancy): тогда Hirify его не читает.
         """
         slug = card["slug"]
         async with self.conn.execute("SELECT feeds FROM vacancies WHERE slug = ?", (slug,)) as cur:
@@ -242,13 +248,15 @@ class Database:
         ts = now_iso()
         await self.conn.execute(
             """INSERT INTO vacancies
-               (slug, vacancy_id, title, card, feeds, status, source, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               (slug, vacancy_id, title, company, card, detail, feeds, status, source, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 slug,
                 card.get("vacancy_id") or vacancy_id_from_slug(slug),
                 card.get("title") or slug,
+                (detail or {}).get("company"),
                 json.dumps(card, ensure_ascii=False),
+                json.dumps(detail, ensure_ascii=False) if detail is not None else None,
                 json.dumps(feeds, ensure_ascii=False),
                 status,
                 source,
