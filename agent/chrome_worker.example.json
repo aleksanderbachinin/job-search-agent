@@ -1,0 +1,24 @@
+{
+  "token": "тот же, что CHROME_WORKER_TOKEN в .env на сервере",
+  "ssh_host": "root@138.249.207.239",
+  "remote_port": 8080,
+  "local_port": 18080,
+  "applications_dir": "~/GitHub/job-search",
+  "profile": {
+    "first_name": "Имя",
+    "last_name": "Фамилия",
+    "full_name": "Имя Фамилия",
+    "email": "you@example.com",
+    "phone": "+7 900 000-00-00",
+    "telegram": "https://t.me/username",
+    "linkedin": "https://www.linkedin.com/in/username/",
+    "city": "Город",
+    "region": "Область",
+    "country": "Russia",
+    "timezone": "UTC+3",
+    "available_from": "2026-12-13",
+    "salary_expectation": "5,000 EUR gross per month",
+    "work_format": "Remote, open to relocation",
+    "languages": "English C1, Russian native, Spanish B1"
+  }
+}

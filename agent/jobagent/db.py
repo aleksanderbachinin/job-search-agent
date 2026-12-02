@@ -87,7 +87,24 @@ CREATE TABLE IF NOT EXISTS packages (
     updated_at    TEXT NOT NULL,
     PRIMARY KEY (slug, version)
 );
+
+-- Отклик через Chrome на Mac владельца: кнопка в боте ставит запрос, Mac забирает его через API,
+-- собирает пакет по подписке и заполняет форму. status: requested / claimed / building / filling /
+-- filled / failed. url — страница отклика.
+CREATE TABLE IF NOT EXISTS chrome_jobs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug       TEXT NOT NULL,
+    status     TEXT NOT NULL,
+    url        TEXT NOT NULL,
+    note       TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chrome_jobs_status ON chrome_jobs(status);
 """
+
+# Запрос отклика через Chrome ещё в работе: повторное нажатие кнопки не ставит второй.
+CHROME_ACTIVE = ("requested", "claimed", "building", "filling")
 
 PACKAGE_FIELDS = {"status", "path", "tg_message_id"}
 
@@ -389,6 +406,64 @@ class Database:
         await self.conn.commit()
 
     # --- пакеты отклика ---
+
+    # --- отклик через Chrome ---
+
+    async def chrome_request(self, slug: str, url: str) -> tuple[int, bool]:
+        """Ставит запрос отклика через Chrome. Возвращает (id, новый ли). Пока прежний запрос по этой
+        вакансии в работе, второй не ставится."""
+        marks = ", ".join("?" * len(CHROME_ACTIVE))
+        async with self.conn.execute(
+            f"SELECT id FROM chrome_jobs WHERE slug = ? AND status IN ({marks}) ORDER BY id LIMIT 1",
+            (slug, *CHROME_ACTIVE),
+        ) as cur:
+            row = await cur.fetchone()
+        if row:
+            return row[0], False
+        ts = now_iso()
+        async with self.conn.execute(
+            "INSERT INTO chrome_jobs (slug, status, url, created_at, updated_at) VALUES (?, 'requested', ?, ?, ?)"
+            " RETURNING id",
+            (slug, url, ts, ts),
+        ) as cur:
+            (job_id,) = await cur.fetchone()
+        await self.conn.commit()
+        return job_id, True
+
+    async def chrome_claim(self) -> dict[str, Any] | None:
+        """Самый старый запрос в статусе requested переходит в claimed и возвращается; иначе None."""
+        async with self.conn.execute(
+            "UPDATE chrome_jobs SET status = 'claimed', updated_at = ?"
+            " WHERE id = (SELECT id FROM chrome_jobs WHERE status = 'requested' ORDER BY id LIMIT 1)"
+            " RETURNING id, slug, status, url, note, created_at, updated_at",
+            (now_iso(),),
+        ) as cur:
+            row = await cur.fetchone()
+        await self.conn.commit()
+        return dict(row) if row else None
+
+    async def chrome_job(self, job_id: int) -> dict[str, Any] | None:
+        async with self.conn.execute("SELECT * FROM chrome_jobs WHERE id = ?", (job_id,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row else None
+
+    async def chrome_update(self, job_id: int, status: str, note: str | None = None) -> None:
+        await self.conn.execute(
+            "UPDATE chrome_jobs SET status = ?, note = COALESCE(?, note), updated_at = ? WHERE id = ?",
+            (status, note, now_iso(), job_id),
+        )
+        await self.conn.commit()
+
+    async def chrome_requeue_stale(self) -> int:
+        """После перезапуска сервиса взятые, но брошенные запросы не висят вечно: Mac сообщает статус
+        по ходу работы, поэтому claimed старше часа без обновлений возвращается в очередь."""
+        cur = await self.conn.execute(
+            "UPDATE chrome_jobs SET status = 'requested', updated_at = ?"
+            " WHERE status = 'claimed' AND updated_at < ?",
+            (now_iso(), (datetime.now(UTC) - timedelta(hours=1)).isoformat(timespec="seconds")),
+        )
+        await self.conn.commit()
+        return cur.rowcount
 
     async def create_package(self, slug: str) -> int:
         """Новая версия пакета (следующий номер по вакансии) со статусом building."""

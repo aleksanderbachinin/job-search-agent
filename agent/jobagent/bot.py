@@ -9,10 +9,11 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyParameters
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from .cards import DETAILS_HEADER, SKIP_REASONS, STAGES, contact_url, render_full, render_stats, vacancy_url
+from .chrome import apply_url, can_offer, is_hh_vacancy, render_result
 from .db import Database, Vacancy
 from .facancy import SOURCE as FACANCY
 from .hirify import HirifyClient, HirifyError, tracker_id_from
@@ -27,6 +28,7 @@ HELP = """Я присылаю вакансии из ваших фильтров 
 📇 Контакт — раскрою в Hirify, как откликнуться (тратит одно раскрытие из 200 в день)
 ✅ Откликнулся — запишу отклик в трекер Hirify
 ⏭ Пропустить — спрошу причину и скрою вакансию в Hirify
+🌐 Откликнуться через Chrome: на вашем Mac соберу пакет по подписке Claude, открою Chrome и заполню форму отклика; нажимаете «Отправить» вы. Для вакансий hh.ru кнопки нет: там вы откликаетесь сами
 📝 Подготовить отклик — соберу PDF-резюме и письмо под вакансию, пришлю ответом на карточку; ✏️ Переделать под пакетом — пересоберу с вашей правкой
 После отклика можно отметить интервью, оффер или отказ.
 ⏭ Пропуск с причиной «Не RU-компания» запомнит компанию: её следующие вакансии оценка увидит как иностранную команду.
@@ -69,17 +71,23 @@ def _contact_button(b: InlineKeyboardBuilder, v: Vacancy) -> int:
     return 0
 
 
-def kb_new(v: Vacancy, expanded: bool = False, package: bool = False) -> InlineKeyboardMarkup:
-    """package — показывать «Подготовить отклик»: сборщик пакетов есть, только если заданы контакты кандидата."""
+def kb_new(v: Vacancy, expanded: bool = False, package: bool = False, chrome: bool = False) -> InlineKeyboardMarkup:
+    """package — показывать «Подготовить отклик»: сборщик пакетов есть, только если заданы контакты кандидата.
+    chrome — показывать «Откликнуться через Chrome»: на сервере задан CHROME_WORKER_TOKEN."""
     b = InlineKeyboardBuilder()
     b.button(text="🔗 Открыть", url=vacancy_url(v.slug, v.detail))
     _details_button(b, v, expanded)
     contact = _contact_button(b, v)
     b.button(text="✅ Откликнулся", callback_data=f"ap:{v.vacancy_id}")
     b.button(text="⏭ Пропустить", callback_data=f"sk:{v.vacancy_id}")
+    sizes = [2, 1, 2] if contact else [2, 2]
+    if chrome and can_offer(v):
+        b.button(text="🌐 Откликнуться через Chrome", callback_data=f"cr:{v.vacancy_id}")
+        sizes.append(1)
     if package:
         b.button(text="📝 Подготовить отклик", callback_data=f"pk:{v.vacancy_id}")
-    b.adjust(*([2, 1, 2, 1] if contact else [2, 2, 1]))
+        sizes.append(1)
+    b.adjust(*sizes)
     return b.as_markup()
 
 
@@ -108,7 +116,7 @@ def kb_status(v: Vacancy, status_label: str, with_stages: bool, expanded: bool =
     return b.as_markup()
 
 
-def kb_for(v: Vacancy, expanded: bool, package: bool = False) -> InlineKeyboardMarkup:
+def kb_for(v: Vacancy, expanded: bool, package: bool = False, chrome: bool = False) -> InlineKeyboardMarkup:
     """Клавиатура по текущему статусу вакансии: нужна, когда раскрываем или сворачиваем карточку."""
     if v.status == "skipped":
         return kb_status(v, f"⏭ Пропущено: {SKIP_REASONS.get(v.reason or '', v.reason or '')}", False, expanded)
@@ -116,7 +124,7 @@ def kb_for(v: Vacancy, expanded: bool, package: bool = False) -> InlineKeyboardM
         if v.stage in STAGES:
             return kb_status(v, STAGES[v.stage][1], v.stage == "interview", expanded)
         return kb_status(v, "✅ Откликнулся", True, expanded)
-    return kb_new(v, expanded, package)
+    return kb_new(v, expanded, package, chrome)
 
 
 def is_expanded(message: Message | None) -> bool:
@@ -129,17 +137,26 @@ def is_expanded(message: Message | None) -> bool:
 class Notifier:
     """Отправляет владельцу карточки и алерты."""
 
-    def __init__(self, bot: Bot, owner_id: int, package_button: bool = False):
+    def __init__(self, bot: Bot, owner_id: int, package_button: bool = False, chrome_button: bool = False):
         self.bot = bot
         self.owner_id = owner_id
         self.package_button = package_button
+        self.chrome_button = chrome_button
 
     async def send_card(self, v: Vacancy) -> int:
         text = render_full(v.title, v.assessment or {}, v.feeds, v.detail, expanded=False)
         msg = await self.bot.send_message(
-            self.owner_id, text, reply_markup=kb_new(v, package=self.package_button), disable_web_page_preview=True
+            self.owner_id, text, reply_markup=kb_new(v, package=self.package_button, chrome=self.chrome_button),
+            disable_web_page_preview=True,
         )
         return msg.message_id
+
+    async def chrome_result(self, v: Vacancy, job: dict) -> None:
+        """Итог отклика через Chrome ответом на карточку вакансии."""
+        reply = ReplyParameters(message_id=v.tg_message_id, allow_sending_without_reply=True) if v.tg_message_id else None
+        await self.bot.send_message(
+            self.owner_id, render_result(v, job), reply_parameters=reply, disable_web_page_preview=True
+        )
 
     async def info(self, text: str) -> None:
         try:
@@ -157,7 +174,9 @@ class Notifier:
 # --- обработчики ---
 
 
-def build_router(db: Database, hirify: HirifyClient, owner_id: int, package_button: bool = False) -> Router:
+def build_router(
+    db: Database, hirify: HirifyClient, owner_id: int, package_button: bool = False, chrome_button: bool = False
+) -> Router:
     router = Router()
     router.message.filter(F.from_user.id == owner_id)
     router.callback_query.filter(F.from_user.id == owner_id)
@@ -209,37 +228,80 @@ def build_router(db: Database, hirify: HirifyClient, owner_id: int, package_butt
             return
         expanded = action == "dt"
         text = render_full(v.title, v.assessment or {}, v.feeds, v.detail, expanded)
-        await cb.message.edit_text(text, reply_markup=kb_for(v, expanded, package_button), disable_web_page_preview=True)
+        await cb.message.edit_text(text, reply_markup=kb_for(v, expanded, package_button, chrome_button), disable_web_page_preview=True)
         await cb.answer()
+
+    async def reveal(cb: CallbackQuery, v: Vacancy) -> str | None:
+        """Раскрывает контакт Hirify и сохраняет его в v.detail. Нажатие кнопки — разрешение владельца.
+        Возвращает подпись для ответа на нажатие; None — не вышло, владельцу уже ответили."""
+        detail = dict(v.detail or {})
+        if detail.get("contact") is not None:
+            return "Контакт уже раскрыт"
+        if not in_hirify(v) or v.vacancy_id is None:
+            await cb.answer("Контакт в вакансии на Facancy: кнопка «Открыть»", show_alert=True)
+            return None
+        try:
+            data, meta = await hirify.reveal(v.vacancy_id)
+        except HirifyError as e:
+            log.warning("reveal failed for %s: %s", v.slug, e)
+            why = "лимит раскрытий на сегодня исчерпан" if e.is_limit else str(e)
+            await cb.answer(f"Hirify не раскрыл контакт: {why}"[:200], show_alert=True)
+            return None
+        detail["contact"] = {"contacts": data.get("contacts") or [], "linkedin": data.get("linkedin")}
+        await db.update(v.slug, detail=detail)
+        await db.log_event("revealed", v.slug, charged=bool(data.get("charged")))
+        v.detail = detail
+        remaining = ((meta.get("quota") or {}).get("remaining"))
+        return "Контакт раскрыт" + (f", раскрытий на сегодня осталось {remaining}" if remaining is not None else "")
+
+    async def redraw(cb: CallbackQuery, v: Vacancy) -> None:
+        expanded = is_expanded(cb.message)
+        text = render_full(v.title, v.assessment or {}, v.feeds, v.detail, expanded)
+        await cb.message.edit_text(
+            text, reply_markup=kb_for(v, expanded, package_button, chrome_button), disable_web_page_preview=True
+        )
 
     @router.callback_query(F.data.startswith("ct:"))
     async def on_contact(cb: CallbackQuery) -> None:
         v = await load(cb, cb.data.split(":")[1])
         if v is None or v.vacancy_id is None:
             return
-        detail = dict(v.detail or {})
-        note = "Контакт уже раскрыт"
-        if detail.get("contact") is None and not in_hirify(v):
-            await cb.answer("Контакт в вакансии на Facancy: кнопка «Открыть»", show_alert=True)
+        if (note := await reveal(cb, v)) is None:
             return
-        if detail.get("contact") is None:
-            try:
-                data, meta = await hirify.reveal(v.vacancy_id)
-            except HirifyError as e:
-                log.warning("reveal failed for %s: %s", v.slug, e)
-                why = "лимит раскрытий на сегодня исчерпан" if e.is_limit else str(e)
-                await cb.answer(f"Hirify не раскрыл контакт: {why}"[:200], show_alert=True)
-                return
-            detail["contact"] = {"contacts": data.get("contacts") or [], "linkedin": data.get("linkedin")}
-            await db.update(v.slug, detail=detail)
-            await db.log_event("revealed", v.slug, charged=bool(data.get("charged")))
-            remaining = ((meta.get("quota") or {}).get("remaining"))
-            note = "Контакт раскрыт" + (f", раскрытий на сегодня осталось {remaining}" if remaining is not None else "")
-        v.detail = detail
-        expanded = is_expanded(cb.message)
-        text = render_full(v.title, v.assessment or {}, v.feeds, v.detail, expanded)
-        await cb.message.edit_text(text, reply_markup=kb_for(v, expanded, package_button), disable_web_page_preview=True)
+        await redraw(cb, v)
         await cb.answer(note)
+
+    @router.callback_query(F.data.startswith("cr:"))
+    async def on_chrome(cb: CallbackQuery) -> None:
+        """Отклик через Chrome: раскрыть контакт при нужде, найти форму, поставить запрос для Mac."""
+        v = await load(cb, cb.data.split(":")[1])
+        if v is None:
+            return
+        if not chrome_button:
+            await cb.answer("Отклик через Chrome не настроен на сервере", show_alert=True)
+            return
+        if is_hh_vacancy(v):
+            await cb.answer("Вакансия с hh.ru: откликайтесь сами через hh", show_alert=True)
+            return
+        revealed = (v.detail or {}).get("contact") is None
+        if revealed and await reveal(cb, v) is None:
+            return
+        if is_hh_vacancy(v) or (url := apply_url(v)) is None:
+            if revealed:
+                await redraw(cb, v)
+            why = "ведёт на hh.ru" if is_hh_vacancy(v) else "без формы на сайте (Telegram или почта)"
+            await cb.answer(f"Контакт {why}: откликайтесь по нему сами", show_alert=True)
+            return
+        job_id, new = await db.chrome_request(v.slug, url)
+        if new:
+            await db.log_event("chrome_requested", v.slug, job=job_id)
+        if revealed:
+            await redraw(cb, v)
+        await cb.answer(
+            "Поставил в очередь: Mac соберёт пакет и заполнит форму в Chrome. Отправите вы."
+            if new else "Уже в очереди на Mac",
+            show_alert=new,
+        )
 
     @router.callback_query(F.data.startswith("ap:"))
     async def on_applied(cb: CallbackQuery) -> None:
@@ -274,7 +336,7 @@ def build_router(db: Database, hirify: HirifyClient, owner_id: int, package_butt
         v = await load(cb, cb.data.split(":")[1])
         if v is None:
             return
-        await cb.message.edit_reply_markup(reply_markup=kb_new(v, is_expanded(cb.message), package_button))
+        await cb.message.edit_reply_markup(reply_markup=kb_new(v, is_expanded(cb.message), package_button, chrome_button))
         await cb.answer()
 
     @router.callback_query(F.data.startswith("sr:"))
@@ -340,7 +402,7 @@ def build_router(db: Database, hirify: HirifyClient, owner_id: int, package_butt
             await db.set_company(v.company, "indirect", source="owner")
         note = "Записал. Карточка уже показана"
         if v.assessment and await db.update_if_status(v.slug, "rejected", status="shown", stage=None):
-            notifier = Notifier(cb.bot, owner_id, package_button)
+            notifier = Notifier(cb.bot, owner_id, package_button, chrome_button)
             message_id = await notifier.send_card(v)
             await db.update(v.slug, tg_message_id=message_id)
             await db.log_event("shown", v.slug, score=v.score, audit=True)
@@ -383,10 +445,16 @@ def build_router(db: Database, hirify: HirifyClient, owner_id: int, package_butt
 
 
 def make_dispatcher(
-    db: Database, hirify: HirifyClient, owner_id: int, package_runner: PackageRunner | None = None
+    db: Database,
+    hirify: HirifyClient,
+    owner_id: int,
+    package_runner: PackageRunner | None = None,
+    chrome_button: bool = False,
 ) -> Dispatcher:
     dp = Dispatcher()
-    dp.include_router(build_router(db, hirify, owner_id, package_button=package_runner is not None))
+    dp.include_router(
+        build_router(db, hirify, owner_id, package_button=package_runner is not None, chrome_button=chrome_button)
+    )
     if package_runner is not None:
         dp.include_router(build_package_router(db, package_runner, owner_id))
     return dp

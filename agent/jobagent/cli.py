@@ -17,6 +17,7 @@ import argparse
 import dataclasses
 import asyncio
 import json
+import logging
 import re
 from html import unescape
 from pathlib import Path
@@ -280,7 +281,16 @@ def main(argv: list[str] | None = None) -> None:
     pk.add_argument("--out", type=Path, help=f"папка для файлов (по умолчанию {PACKAGES_OUT}/<slug>)")
     pe = sub.add_parser("package-eval", help="собрать пакеты по фикстурам и проверить итог (Opus, около доллара)")
     pe.add_argument("--fixtures", type=Path, default=package_eval.FIXTURES_DIR, help="папка с JSON вакансий")
+    cw = sub.add_parser("chrome-worker", help="на Mac: заполнять формы откликов в Chrome по кнопке в боте")
+    cw.add_argument("--once", action="store_true", help="обработать один запрос из очереди и выйти")
+    cw.add_argument("--config", type=Path, help="файл настроек (по умолчанию agent/chrome_worker.json)")
     args = p.parse_args(argv)
+    if args.cmd == "chrome-worker":
+        from . import chrome_worker
+
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        asyncio.run(chrome_worker.run(args.config or chrome_worker.CONFIG_FILE, args.once))
+        return
     if args.cmd == "eval":
         if args.compare and len(args.compare) > 2:
             ev.error("--compare принимает один или два файла")

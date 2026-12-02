@@ -22,6 +22,7 @@ from .config import AGENT_DIR, Settings
 from .db import Database
 from .facts import FactFileError
 from .health import config_summary, load_evaluated_models, unevaluated_models, watchdog_forever
+from .chrome import chrome_router
 from .facancy import FacancyClient, poll_forever
 from .hirify import HirifyClient
 from .ingest import reconcile_forever, webhook_router
@@ -106,7 +107,10 @@ def create_app(settings: Settings) -> FastAPI:
     facancy_client = FacancyClient() if settings.facancy else None
     bot = make_bot(settings.telegram_bot_token)
     package_runner = make_package_runner(settings, bot, db)
-    notifier = Notifier(bot, settings.telegram_owner_id, package_button=package_runner is not None)
+    chrome = bool(settings.chrome_worker_token)
+    notifier = Notifier(
+        bot, settings.telegram_owner_id, package_button=package_runner is not None, chrome_button=chrome
+    )
     scorer = Scorer(
         settings.knowledge_dir,
         settings.triage_model,
@@ -133,7 +137,9 @@ def create_app(settings: Settings) -> FastAPI:
         await db.seed_companies(load_known_companies())
         if stale := await db.fail_stale_packages():
             log.info("Пакетов, сборка которых оборвалась при перезапуске: %d", stale)
-        dp = make_dispatcher(db, hirify, settings.telegram_owner_id, package_runner)
+        if requeued := await db.chrome_requeue_stale():
+            log.info("Запросов Chrome вернулось в очередь после перезапуска: %d", requeued)
+        dp = make_dispatcher(db, hirify, settings.telegram_owner_id, package_runner, chrome_button=chrome)
         tasks = [
             asyncio.create_task(pipeline.run_forever(), name="pipeline"),
             asyncio.create_task(
@@ -191,6 +197,8 @@ def create_app(settings: Settings) -> FastAPI:
 
     version = read_version()
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    if chrome:
+        app.include_router(chrome_router(db, settings.chrome_worker_token, notifier.chrome_result))
     app.include_router(
         webhook_router(db, settings.hirify_webhook_secret, settings.webhook_tolerance_sec, pipeline.wake.set)
     )

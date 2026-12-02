@@ -65,6 +65,8 @@ class Settings:
     facancy_max_pages: int = 15
     # Первый опрос на новой базе берёт вакансии за столько последних дней.
     facancy_first_days: float = 2.0
+    # Отклик через Chrome на Mac владельца (chrome.py, chrome_worker.py). Пусто = кнопки нет, API закрыт.
+    chrome_worker_token: str = ""
     host: str = "0.0.0.0"
     port: int = 8080
 
@@ -108,6 +110,7 @@ class Settings:
             facancy_hours=float(env.get("FACANCY_HOURS") or d.facancy_hours),
             facancy_max_pages=int(env.get("FACANCY_MAX_PAGES") or d.facancy_max_pages),
             facancy_first_days=float(env.get("FACANCY_FIRST_DAYS") or d.facancy_first_days),
+            chrome_worker_token=env.get("CHROME_WORKER_TOKEN", "").strip(),
             host=env.get("HOST", d.host),
             port=int(env.get("PORT") or d.port),
         )
