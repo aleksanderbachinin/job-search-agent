@@ -1,0 +1,156 @@
+{
+ "step": "scoring",
+ "about": "Набор для eval оценки по RU-метке и стоп-факторам (2026-12-02, снимок того же дня): отклики владельца, Plata, вето foreign без LinkedIn, пропуски «Не RU». cli eval scoring --limit 30 --gold evals/scoring_ru_gold.json --db <снимок>",
+ "items": [
+  {
+   "vacancy_id": 1383436,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1519421,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1519174,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1509447,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1508761,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1494299,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1490601,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1485787,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1485147,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1484932,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1482554,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1472452,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1467563,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1475165,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1475939,
+   "expect": "pass",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1430707,
+   "expect": "pass",
+   "note": "Plata: RU-основатели (шорт-лист 11.11), прошлые оценки confirmed по LinkedIn"
+  },
+  {
+   "vacancy_id": 1443686,
+   "expect": "pass",
+   "note": "Plata: RU-основатели (шорт-лист 11.11), прошлые оценки confirmed по LinkedIn"
+  },
+  {
+   "vacancy_id": 1471516,
+   "expect": "unknown",
+   "note": "метка foreign без данных LinkedIn: проверяем, не ставит ли модель вето без фактов"
+  },
+  {
+   "vacancy_id": 1443135,
+   "expect": "unknown",
+   "note": "метка foreign без данных LinkedIn: проверяем, не ставит ли модель вето без фактов"
+  },
+  {
+   "vacancy_id": 1484790,
+   "expect": "unknown",
+   "note": "метка foreign без данных LinkedIn: проверяем, не ставит ли модель вето без фактов"
+  },
+  {
+   "vacancy_id": 1503521,
+   "expect": "unknown",
+   "note": "метка foreign без данных LinkedIn: проверяем, не ставит ли модель вето без фактов"
+  },
+  {
+   "vacancy_id": 1504314,
+   "expect": "unknown",
+   "note": "метка foreign без данных LinkedIn: проверяем, не ставит ли модель вето без фактов"
+  },
+  {
+   "vacancy_id": 1517787,
+   "expect": "unknown",
+   "note": "метка foreign без данных LinkedIn: проверяем, не ставит ли модель вето без фактов"
+  },
+  {
+   "vacancy_id": 1514132,
+   "expect": "unknown",
+   "note": "метка foreign без данных LinkedIn: проверяем, не ставит ли модель вето без фактов"
+  },
+  {
+   "vacancy_id": 1513102,
+   "expect": "unknown",
+   "note": "метка foreign без данных LinkedIn: проверяем, не ставит ли модель вето без фактов"
+  },
+  {
+   "vacancy_id": 1516982,
+   "expect": "unknown",
+   "note": "метка foreign без данных LinkedIn: проверяем, не ставит ли модель вето без фактов"
+  },
+  {
+   "vacancy_id": 1502055,
+   "expect": "reject",
+   "note": "владелец пропустил: «Не RU-компания»"
+  },
+  {
+   "vacancy_id": 1498850,
+   "expect": "reject",
+   "note": "владелец пропустил: «Не RU-компания»"
+  },
+  {
+   "vacancy_id": 1486833,
+   "expect": "reject",
+   "note": "владелец пропустил: «Не RU-компания»"
+  },
+  {
+   "vacancy_id": 1484914,
+   "expect": "reject",
+   "note": "владелец пропустил: «Не RU-компания»"
+  }
+ ]
+}

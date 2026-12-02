@@ -1,0 +1,870 @@
+{
+ "step": "triage",
+ "about": "Разметка для eval triage (cli eval triage --gold evals/triage_gold.json --db <снимок>). pass: роль продуктовая, triage должен пропустить (домен и сферу решает оценка по полному тексту). reject: роль явно не продуктовая. Собрана 2026-12-02 из снимка базы: отклики владельца, отказы triage с 16.11 с продуктовым названием и явные непродуктовые роли.",
+ "items": [
+  {
+   "vacancy_id": 1318960,
+   "expect": "pass",
+   "title": "Продакт (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1319956,
+   "expect": "pass",
+   "title": "Продакт-менеджер антидетект-браузера (Senior)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1322489,
+   "expect": "pass",
+   "title": "Product Manager (Digital Products)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1324202,
+   "expect": "pass",
+   "title": "Ведущий продакт менеджер (B2B/B2B2C SaaS)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1324653,
+   "expect": "pass",
+   "title": "Продакт-менеджер (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1317202,
+   "expect": "pass",
+   "title": "AI Product Builder (Vibe-coder)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1328605,
+   "expect": "pass",
+   "title": "Менеджер по развитию продукта (SimpleWine)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1329007,
+   "expect": "pass",
+   "title": "Менеджер продукта (продукт FBS)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1331083,
+   "expect": "pass",
+   "title": "Менеджер продукта (B2B, SaaS) / Head of Product",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1331882,
+   "expect": "pass",
+   "title": "СРО / Head of Product (B2B)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1335445,
+   "expect": "pass",
+   "title": "Head of Product Marketing (Cloud)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1336028,
+   "expect": "pass",
+   "title": "Product Owner & Project Manager (Advertising)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1337699,
+   "expect": "pass",
+   "title": "Product Owner / Product Manager / AI Product Builder (FinTech, Entertainment Tech)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1341274,
+   "expect": "pass",
+   "title": "Product Manager (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1341498,
+   "expect": "pass",
+   "title": "Владелец продукта (ИИ-продукт)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1341775,
+   "expect": "pass",
+   "title": "Менеджер по развитию новых бизнес направлений (Product Discovery)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1341916,
+   "expect": "pass",
+   "title": "Senior Product Manager / Head of Product (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1343186,
+   "expect": "pass",
+   "title": "Lead Product Manager (IT | E-commerce | ДомПряжи.рф)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1346523,
+   "expect": "pass",
+   "title": "Lead Product Manager (Health & Fitness)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1335971,
+   "expect": "pass",
+   "title": "Growth Manager (Web Funnels)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1348398,
+   "expect": "pass",
+   "title": "AI Product Manager (Automation Platform)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1348494,
+   "expect": "pass",
+   "title": "AI Native Product Owner (Senior / Middle)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1350867,
+   "expect": "pass",
+   "title": "Growth Manager (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1353873,
+   "expect": "pass",
+   "title": "Senior Product Manager (AI Companion)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1353956,
+   "expect": "pass",
+   "title": "Growth Marketer (Mobile App)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1354122,
+   "expect": "pass",
+   "title": "Growth Product Manager",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1354299,
+   "expect": "pass",
+   "title": "Product Manager / Product Owner (Growth) (Fintech)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1354464,
+   "expect": "pass",
+   "title": "Product Marketing Manager (EdTech)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1354605,
+   "expect": "pass",
+   "title": "Product Lead (Affiliate Tools)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1355000,
+   "expect": "pass",
+   "title": "Product Manager (Messenger & Platform Products)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1355667,
+   "expect": "pass",
+   "title": "Директор по клиентским ИИ-продуктам (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1355708,
+   "expect": "pass",
+   "title": "Продакт-менеджер (Fintech)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1357452,
+   "expect": "pass",
+   "title": "Senior Product Manager (AI Companion)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1362175,
+   "expect": "pass",
+   "title": "Business Analyst / Product Owner (Middle+)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1374718,
+   "expect": "pass",
+   "title": "Product Manager / Product Owner (Mobile)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1381822,
+   "expect": "pass",
+   "title": "Growth Product Manager (Mobile Marketing)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1387273,
+   "expect": "pass",
+   "title": "Senior Product Manager (B2C, кибербезопасность, международные рынки)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1388494,
+   "expect": "pass",
+   "title": "Product Lead (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1390546,
+   "expect": "pass",
+   "title": "Product Lead (Fintech)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1397424,
+   "expect": "pass",
+   "title": "Senior Product Manager (B2B Stream: Seller Acquisition & Growth)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1399016,
+   "expect": "pass",
+   "title": "Senior Product Manager (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1330406,
+   "expect": "pass",
+   "title": "Продакт-менеджер (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1324331,
+   "expect": "pass",
+   "title": "Product Manager (Fintech | Monetization)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1331927,
+   "expect": "pass",
+   "title": "Старший менеджер по продукту, Группа оптимизации операционных процессов (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1473878,
+   "expect": "pass",
+   "title": "Продакт-менеджер (Fintech)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1464114,
+   "expect": "pass",
+   "title": "Продакт лид (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1432660,
+   "expect": "pass",
+   "title": "Руководитель продукта / CPO (B2B SaaS)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1472484,
+   "expect": "pass",
+   "title": "Product Manager (Discovery, Fintech)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1465140,
+   "expect": "pass",
+   "title": "Growth Marketing & Partnerships Lead (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1475939,
+   "expect": "pass",
+   "title": "AI Product Manager",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1475165,
+   "expect": "pass",
+   "title": "Владелец продукта GenAI (корпоративный контент и презентации) (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1467563,
+   "expect": "pass",
+   "title": "Менеджер продукта (Playback)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1472452,
+   "expect": "pass",
+   "title": "Старший менеджер по продукту, Опыт покупателя",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1482554,
+   "expect": "pass",
+   "title": "Product Manager (Fintech)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1484932,
+   "expect": "pass",
+   "title": "AI Product Builder / AI Automation Engineer (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1485147,
+   "expect": "pass",
+   "title": "Senior Product Manager (Посуточная аренда/B2C)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1485787,
+   "expect": "pass",
+   "title": "Product Manager (Mobile Apps)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1490601,
+   "expect": "pass",
+   "title": "Product Manager (Digital Products)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1494299,
+   "expect": "pass",
+   "title": "Product Manager (AI)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1508761,
+   "expect": "pass",
+   "title": "Продакт менеджер (AI Assistant)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1509447,
+   "expect": "pass",
+   "title": "Senior Product Manager (SaaS)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1519174,
+   "expect": "pass",
+   "title": "Product Manager (Logistics)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1519421,
+   "expect": "pass",
+   "title": "Telegram Bot Product Owner",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1383436,
+   "expect": "pass",
+   "title": "AI Product Manager (Fintech)",
+   "note": "отклик владельца"
+  },
+  {
+   "vacancy_id": 1458740,
+   "expect": "pass",
+   "title": "Senior Product Manager (7-11, EdTech)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1221737,
+   "expect": "pass",
+   "title": "Senior Product Manager (Trading API)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1175010,
+   "expect": "pass",
+   "title": "Senior Product Manager (Web3)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1471265,
+   "expect": "pass",
+   "title": "Lead Product Manager (Multimodal Clearing)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1280254,
+   "expect": "pass",
+   "title": "Product Manager for Engagement & AI Game-Based Learning (AI)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1238349,
+   "expect": "pass",
+   "title": "Senior Product Manager (EdTech & AI)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1471654,
+   "expect": "pass",
+   "title": "Product Manager Post Trade (Fintech)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1471221,
+   "expect": "pass",
+   "title": "Product Manager (Payments)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1467156,
+   "expect": "pass",
+   "title": "Product Owner (Prime)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1452296,
+   "expect": "pass",
+   "title": "Director of Product Management (KYC / AML / Financial Crime)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1441956,
+   "expect": "pass",
+   "title": "Lead Product Owner (Fraud/AI)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1436586,
+   "expect": "pass",
+   "title": "Senior Technical Product Manager (Web3)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1432738,
+   "expect": "pass",
+   "title": "IT Product Manager Payment Processing (Fintech)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1420402,
+   "expect": "pass",
+   "title": "Senior Product Owner (AI)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1420401,
+   "expect": "pass",
+   "title": "Head of Financial Crime Product (Fintech)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1417432,
+   "expect": "pass",
+   "title": "Senior Product Manager - Trading Platform, Backend & Data (Fintech)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1403942,
+   "expect": "pass",
+   "title": "Staff Product Manager, Institutional Credit (DeFi)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1436366,
+   "expect": "pass",
+   "title": "Product Owner (Crypto Custody & Wallet Infrastructure)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1465740,
+   "expect": "pass",
+   "title": "Product Manager образовательного продукта",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1465720,
+   "expect": "pass",
+   "title": "Руководитель отдела продукта (EdTech)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1463806,
+   "expect": "pass",
+   "title": "Chief Product Officer / CPO (детский EdTech)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1472587,
+   "expect": "pass",
+   "title": "Директор по продукту кредитного направления (Финтех)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1431908,
+   "expect": "pass",
+   "title": "Lead Product Manager (Advanced Packaging)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1379631,
+   "expect": "pass",
+   "title": "Product Manager (Retail)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1482282,
+   "expect": "pass",
+   "title": "Product Owner (Education)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1488664,
+   "expect": "pass",
+   "title": "Head of Product / Product & Marketing Director (одежда, WB)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1403078,
+   "expect": "pass",
+   "title": "Chief Product Officer (CPO) (EdTech)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1257393,
+   "expect": "pass",
+   "title": "Meta Gameplay Producer / Product Owner (F2P Games)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1503193,
+   "expect": "pass",
+   "title": "Executive Director, Product Management, SBU Connectivity (Automotive Connectivity)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1507723,
+   "expect": "pass",
+   "title": "Product Lead (Infotainment SW)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1507949,
+   "expect": "pass",
+   "title": "Руководитель продукта средней школы и ОГЭ (Head of Product)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1511311,
+   "expect": "pass",
+   "title": "Business Analyst/Product Owner, EMEA Payroll",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1508583,
+   "expect": "pass",
+   "title": "Product Manager EMEA – Cellular MBB",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1513093,
+   "expect": "pass",
+   "title": "Senior Product Manager (Fraud and Account Management)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1518605,
+   "expect": "pass",
+   "title": "Product Manager/Director - AI Inference Accelerators",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1518970,
+   "expect": "pass",
+   "title": "Product Owner (Dynamics 365)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1486810,
+   "expect": "pass",
+   "title": "Senior BI Product Manager",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1490701,
+   "expect": "pass",
+   "title": "Senior Product Manager Reusable KYC Gateway (KYC)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1496053,
+   "expect": "pass",
+   "title": "Product Manager (Ecommerce)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1499172,
+   "expect": "pass",
+   "title": "Product Owner (Amazon US, Beauty E-commerce)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1503367,
+   "expect": "pass",
+   "title": "Product Manager (Ecommerce/Retail)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1464100,
+   "expect": "pass",
+   "title": "Руководитель бизнес-юнита «Школа» / Head of Product (EdTech)",
+   "note": "продуктовая роль, triage отсеял по домену или сфере"
+  },
+  {
+   "vacancy_id": 1467617,
+   "expect": "reject",
+   "title": "Senior Product Engineer (Android/Kotlin)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1467615,
+   "expect": "reject",
+   "title": "Senior Product Engineer (iOS/Swift)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1467012,
+   "expect": "reject",
+   "title": "Senior Product Engineer (Java)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1450592,
+   "expect": "reject",
+   "title": "Product Engineer - Integrations (AI)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1441565,
+   "expect": "reject",
+   "title": "Product Support Engineer (Fintech)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1427720,
+   "expect": "reject",
+   "title": "Senior Product Engineer (Java, Payroll)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1419179,
+   "expect": "reject",
+   "title": "Software Engineer II - React Native - Consumer Growth (Crypto)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1410470,
+   "expect": "reject",
+   "title": "Product Engineer (Data Indexing)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1405790,
+   "expect": "reject",
+   "title": "Senior Growth Marketer (SEO & GEO)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1477567,
+   "expect": "reject",
+   "title": "LinkedIn Growth Strategist",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1473040,
+   "expect": "reject",
+   "title": "Growth Specialist",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1464285,
+   "expect": "reject",
+   "title": "On-Chain Analyst & Web3 Growth Specialist (iGaming)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1472041,
+   "expect": "reject",
+   "title": "Growth Strategist (eCommerce)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1465237,
+   "expect": "reject",
+   "title": "Senior SEO & Organic Growth Manager (AI/GEO)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1450958,
+   "expect": "reject",
+   "title": "SMM / Growth Manager (TikTok, Instagram, Mobile Games)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1460216,
+   "expect": "reject",
+   "title": "Growth Marketing Manager (Cybersecurity)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1457962,
+   "expect": "reject",
+   "title": "Senior Paid Media & Growth Strategist (E-commerce)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1451685,
+   "expect": "reject",
+   "title": "Growth Acquisition Operator (AI)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1450740,
+   "expect": "reject",
+   "title": "Growth / SMM-менеджер (Mobile Games)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1446867,
+   "expect": "reject",
+   "title": "Growth Marketer (PsyAccess)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1426684,
+   "expect": "reject",
+   "title": "Remote Lead Generation & Growth Marketing Specialist (AI)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1405797,
+   "expect": "reject",
+   "title": "Senior Organic Growth Manager (SEO & AI Search)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1402972,
+   "expect": "reject",
+   "title": "Контент-маркетолог / Growth-маркетолог (EdTech)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1473186,
+   "expect": "reject",
+   "title": "Менеджер по продажам (B2B, ИТ-продукт, холод)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1432771,
+   "expect": "reject",
+   "title": "Дизайнер (веб, продукт, креативы, AI-видео)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1464068,
+   "expect": "reject",
+   "title": "Инженер по тестированию (финансовые продукты)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1471366,
+   "expect": "reject",
+   "title": "Frontend Product Engineer (React / Next.js)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1479326,
+   "expect": "reject",
+   "title": "Product Engineer (Energy)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1484525,
+   "expect": "reject",
+   "title": "Менеджер по продажам (AI-продукт, B2B-Enterprise)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1485153,
+   "expect": "reject",
+   "title": "Product Engineer (Java)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1485832,
+   "expect": "reject",
+   "title": "Performance Creative Designer (Physical Products)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1482098,
+   "expect": "reject",
+   "title": "Senior Product Engineer (PHP)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1492534,
+   "expect": "reject",
+   "title": "Senior MLOps & BlockchainOps Engineer (DevOps Engineer in AI & Blockchain products)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1508207,
+   "expect": "reject",
+   "title": "Fullstack QA AI-Продуктов (AI)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1509144,
+   "expect": "reject",
+   "title": "Senior Product Engineer - PHP (Fintech)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1514256,
+   "expect": "reject",
+   "title": "Senior Product Engineer (Go/TypeScript/React)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1500558,
+   "expect": "reject",
+   "title": "Product Security Engineer (AI Security)",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1519198,
+   "expect": "reject",
+   "title": "Специалист по 3D-продукту",
+   "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  }
+ ]
+}

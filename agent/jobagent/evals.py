@@ -21,7 +21,7 @@ from anthropic import transform_schema
 from . import rules
 from .config import AGENT_DIR
 from .db import Vacancy
-from .scoring import Assessment, PrefilterAnswer, Triage
+from .scoring import Assessment, PrefilterAnswer, TriageAnswer
 
 STEPS = ("triage", "prefilter", "scoring")
 FILTER_STEPS = ("triage", "prefilter")
@@ -39,24 +39,50 @@ BUCKETS = {
     "3": "оценка 3",
     "1-2": "оценка 1–2",
     "none": "без метки",
+    "gold_pass": "должна пройти",
+    "gold_reject": "должна отсеяться",
 }
 # Отсев вакансий из этих корзин — ложный.
-GOOD_BUCKETS = ("applied", "4-5")
+GOOD_BUCKETS = ("applied", "4-5", "gold_pass")
+# Разметка человека в git: какие вакансии шаг должен пропустить, какие отсеять (--gold).
+GOLD_DIR = AGENT_DIR / "evals"
 
 
-def label_of(v: Vacancy) -> dict[str, Any]:
+def load_gold(path: Path) -> dict[str | int, str]:
+    """{"items": [{"slug" или "vacancy_id": ..., "expect": "pass" | "reject"}]} → {slug или id: expect}."""
+    out: dict[str | int, str] = {}
+    for item in json.loads(path.read_text(encoding="utf-8"))["items"]:
+        if item["expect"] not in ("pass", "reject", "unknown"):
+            raise ValueError(f"expect должен быть pass, reject или unknown: {item}")
+        out[item.get("slug") or int(item["vacancy_id"])] = item["expect"]
+    return out
+
+
+def gold_expect(v: Vacancy, gold: dict[str | int, str] | None) -> str | None:
+    if not gold:
+        return None
+    return gold.get(v.slug) or (gold.get(v.vacancy_id) if v.vacancy_id is not None else None)
+
+
+def label_of(v: Vacancy, gold: dict[str | int, str] | None = None) -> dict[str, Any]:
     decision = v.status if v.status in ("applied", "skipped") else None
-    return {
+    label = {
         "score": v.score,
         "decision": decision,
         "skip_reason": v.reason if decision == "skipped" else None,
     }
+    # unknown — вакансия в наборе, но правильный ответ не размечен (только ограничивает прогон).
+    if (expect := gold_expect(v, gold)) and expect != "unknown":
+        label["expect"] = expect
+    return label
 
 
 def bucket_of(label: dict[str, Any]) -> str:
     """Отклик важнее оценки: вакансия с откликом всегда в своей корзине."""
     if label["decision"] == "applied":
         return "applied"
+    if label.get("expect"):
+        return f"gold_{label['expect']}"
     score = label["score"]
     if score is None:
         return "none"
@@ -139,13 +165,15 @@ async def evaluate(step: str, v: Vacancy, scorer: Any) -> tuple[dict[str, Any] |
     return a.model_dump(), usage
 
 
-async def run_items(step: str, vacancies: list[Vacancy], scorer: Any, concurrency: int) -> tuple[list, dict]:
+async def run_items(
+    step: str, vacancies: list[Vacancy], scorer: Any, concurrency: int, gold: dict[str | int, str] | None = None
+) -> tuple[list, dict]:
     """Запросы идут параллельно, не больше concurrency сразу. Повторы при 429/5xx делает SDK."""
     sem = asyncio.Semaphore(concurrency)
     tokens = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0}
 
     async def one(v: Vacancy) -> dict[str, Any]:
-        label = label_of(v)
+        label = label_of(v, gold)
         item = {
             "slug": v.slug,
             "title": v.title,
@@ -185,7 +213,15 @@ def summarize(step: str, items: list[dict[str, Any]], min_score: int = 4) -> dic
                 continue
             buckets[i["bucket"]]["total"] += 1
             buckets[i["bucket"]]["rejected"] += rejected(i)
-        return {"buckets": buckets, "false_rejections": len(false_rejections(items)), "errors": errors}
+        # Корзины разметки только в прогонах с --gold: старые прогоны и отчёты их не знают.
+        buckets = {k: b for k, b in buckets.items() if not k.startswith("gold_") or b["total"]}
+        noise = sum(1 for i in items if i["bucket"] == "gold_reject" and i["verdict"] and i["verdict"]["relevant"])
+        return {
+            "buckets": buckets,
+            "false_rejections": len(false_rejections(items)),
+            "gold_noise": noise,
+            "errors": errors,
+        }
 
     matrix: dict[str, dict[str, int]] = {}
     diffs = []
@@ -209,7 +245,7 @@ def summarize(step: str, items: list[dict[str, Any]], min_score: int = 4) -> dic
 
 
 # Схема ответа входит в хэш промпта: порядок полей меняет ответы модели так же, как текст.
-OUTPUT_SCHEMAS = {"triage": Triage, "prefilter": PrefilterAnswer, "scoring": Assessment}
+OUTPUT_SCHEMAS = {"triage": TriageAnswer, "prefilter": PrefilterAnswer, "scoring": Assessment}
 
 
 def prompt_text(scorer: Any, step: str) -> str:
@@ -256,6 +292,7 @@ async def run_eval(
     min_score: int = 4,
     only: set[str] | None = None,
     backend: str = "api",
+    gold: dict[str | int, str] | None = None,
 ) -> dict[str, Any]:
     """Прогоняет шаг по снимку, сохраняет результат в out_dir и возвращает его (с ключом path).
 
@@ -264,8 +301,10 @@ async def run_eval(
     vacancies = await load_vacancies(db_path)
     if only is not None:
         vacancies = [v for v in vacancies if v.slug in only]
+    if gold:
+        vacancies = [v for v in vacancies if gold_expect(v, gold)]
     vacancies = select(step, vacancies, limit)
-    items, tokens = await run_items(step, vacancies, scorer, concurrency)
+    items, tokens = await run_items(step, vacancies, scorer, concurrency, gold)
     prompt = prompt_text(scorer, step)
     run = {
         "step": step,
@@ -279,6 +318,7 @@ async def run_eval(
         "backend": backend,
         # С limit прогон взял выборку: --compare с ним повторяет ровно её.
         "limit": limit,
+        "gold": bool(gold),
         "db": str(db_path),
         "summary": summarize(step, items, min_score),
         "tokens": tokens,
@@ -294,6 +334,8 @@ async def run_eval(
 def describe(item: dict[str, Any]) -> str:
     label = item["label"]
     parts = []
+    if label.get("expect"):
+        parts.append("разметка: " + ("должна пройти" if label["expect"] == "pass" else "должна отсеяться"))
     if label["score"] is not None:
         parts.append(f"оценка {label['score']}")
     if label["decision"] == "applied":
@@ -317,11 +359,18 @@ def render_report(run: dict[str, Any]) -> str:
     if run["step"] in FILTER_STEPS:
         lines.append(f"{'корзина':<14}{'всего':>7}{'отсеяно':>9}")
         for key, name in BUCKETS.items():
-            b = s["buckets"][key]
+            if (b := s["buckets"].get(key)) is None:
+                continue
             lines.append(f"{name:<14}{b['total']:>7}{b['rejected']:>9}")
         false = false_rejections(run["items"])
         lines += ["", f"Ложных отсевов: {len(false)}"]
         lines += [f"  - {describe(i)}: {i['verdict']['reason']}" for i in false]
+        noise = [
+            i for i in run["items"] if i["bucket"] == "gold_reject" and i["verdict"] and i["verdict"]["relevant"]
+        ]
+        if any(i["bucket"].startswith("gold_") for i in run["items"]):
+            lines += ["", f"Шум по разметке: {len(noise)}"]
+            lines += [f"  - {describe(i)}: {i['verdict']['reason']}" for i in noise]
     else:
         lines += render_matrix(s)
         lines += [
@@ -412,7 +461,9 @@ def render_compare(before: dict[str, Any], after: dict[str, Any]) -> str:
     lines += ["", "До → после:"]
     if step in FILTER_STEPS:
         for key, name in BUCKETS.items():
-            bb, ab = b["buckets"][key], a["buckets"][key]
+            bb, ab = b["buckets"].get(key), a["buckets"].get(key)
+            if not bb or not ab or not (bb["total"] or ab["total"]):
+                continue
             lines.append(f"  {name}: отсеяно {bb['rejected']} из {bb['total']} → {ab['rejected']} из {ab['total']}")
         lines.append(f"  ложных отсевов: {b['false_rejections']} → {a['false_rejections']}")
     else:

@@ -227,8 +227,10 @@ async def cmd_eval(s: Settings, args: argparse.Namespace) -> None:
     # Scoring и выборки с --limit повторяем на тех же вакансиях, что в прошлом прогоне.
     reuse = compare and (args.step == "scoring" or compare[0].get("limit"))
     only = {i["slug"] for i in compare[0]["items"]} if reuse else None
+    gold = evals.load_gold(args.gold) if args.gold else None
     run = await evals.run_eval(
-        args.step, args.db, scorer, evals.EVALS_DIR, args.limit, args.concurrency, s.min_score, only, args.backend
+        args.step, args.db, scorer, evals.EVALS_DIR, args.limit, args.concurrency, s.min_score, only, args.backend,
+        gold,
     )
     print(evals.render_report(run))
     if getattr(client, "stopped", None):
@@ -264,11 +266,14 @@ def main(argv: list[str] | None = None) -> None:
         help="сравнить с прошлым прогоном; с двумя файлами — только сравнить, без прогона",
     )
     ev.add_argument("--db", type=Path, default=evals.SNAPSHOT_PATH, help="снимок базы")
+    ev.add_argument("--gold", type=Path, help="разметка человека (agent/evals/*.json): прогон только по ней")
     ev.add_argument("--concurrency", type=int, default=evals.CONCURRENCY, help="запросов одновременно")
     ev.add_argument(
         "--backend", choices=("claude-code", "api"), default="claude-code",
         help="claude-code — через `claude -p` по подписке (по умолчанию), api — Claude API за счёт ключа из .env",
     )
+    ex = sub.add_parser("examples", help="пересобрать примеры решений в applied_examples.md из снимка базы")
+    ex.add_argument("--db", type=Path, default=evals.SNAPSHOT_PATH, help="снимок базы")
     pk = sub.add_parser("package", help="собрать пакет отклика одной вакансии без базы и бота")
     pk.add_argument("vacancy_id", type=int)
     pk.add_argument("--file", type=Path, help="JSON полной вакансии вместо запроса к Hirify")
@@ -312,6 +317,12 @@ def main(argv: list[str] | None = None) -> None:
         asyncio.run(cmd_package(s, args.vacancy_id, args.file, args.out))
     elif args.cmd == "package-eval":
         asyncio.run(cmd_package_eval(s, args.fixtures))
+    elif args.cmd == "examples":
+        from . import examples
+
+        path = s.knowledge_dir / "applied_examples.md"
+        print(asyncio.run(examples.update_file(path, args.db)))
+        print(f"\nОбновлён {path}. Перед коммитом прогоните eval scoring: примеры меняют оценки.")
 
 
 if __name__ == "__main__":

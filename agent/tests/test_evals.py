@@ -427,3 +427,25 @@ async def test_cli_compare_with_limited_filter_run_reuses_its_vacancies(tmp_path
     await asyncio.to_thread(cli.main, [*base, str(full["path"])])
     # С полным прогоном сравниваем полный: новые вакансии снимка тоже попадут.
     assert len(scorers[-1].calls) == 8
+
+
+async def test_gold_set_limits_run_and_counts_expected_outcomes(tmp_path):
+    # Разметка человека: какие вакансии шаг должен пропустить, какие отсеять. Ложный отсев —
+    # отсеянная «должна пройти», шум — пропущенная «должна отсеяться».
+    gold = {"5-mid": "pass", "6-low": "reject", "7-one": "reject"}
+    scorer = FakeScorer(reject={"5-mid": "домен", "6-low": "дизайнер"})
+    r = await run(tmp_path, "prefilter", scorer, gold=gold)
+    assert {i["slug"] for i in r["items"]} == set(gold)
+    s = r["summary"]
+    assert s["buckets"]["gold_pass"] == {"total": 1, "rejected": 1}
+    assert s["buckets"]["gold_reject"] == {"total": 2, "rejected": 1}
+    assert s["false_rejections"] == 1 and s["gold_noise"] == 1
+    report = evals.render_report(r)
+    assert "должна пройти" in report and "Шум по разметке: 1" in report
+
+
+def test_gold_file_loaded_by_slug_or_vacancy_id(tmp_path):
+    f = tmp_path / "gold.json"
+    f.write_text(json.dumps({"items": [{"slug": "5-mid", "expect": "pass"}, {"vacancy_id": 6, "expect": "reject"}]}))
+    gold = evals.load_gold(f)
+    assert gold == {"5-mid": "pass", 6: "reject"}
