@@ -276,6 +276,7 @@ def redact(text: str, profile: dict[str, Any]) -> str:
 
 
 def render_note(result: dict[str, Any], folder: Path) -> str:
+    """Полная сводка для APPLY.md на Mac: заметка агента, заполненные поля, оставленные владельцу."""
     lines = []
     if result.get("note"):
         lines.append(str(result["note"]))
@@ -285,6 +286,19 @@ def render_note(result: dict[str, Any], folder: Path) -> str:
         lines.append("Оставлено вам: " + "; ".join(map(str, result["left_for_owner"])))
     lines.append(f"Файлы: applications_{folder.parent.name.removeprefix('applications_')}/{folder.name}")
     return "\n".join(lines)
+
+
+# Пункт «оставлено вам» про саму отправку: владелец и так отправляет сам, в бот не пишем.
+_SUBMIT_ITEM = re.compile(r"submit|отправ|кнопк", re.IGNORECASE)
+
+
+def short_note(result: dict[str, Any]) -> str:
+    """Строка для бота: что осталось заполнить или почему не вышло. Подробности в APPLY.md и в форме."""
+    if result.get("outcome") != "filled":
+        return FAILED_PREFIX.get(result.get("outcome"), FAILED_PREFIX["no_form"]).strip()
+    left = [str(x).split(":")[0].strip() for x in result.get("left_for_owner") or []]
+    left = [x for x in left if x and not _SUBMIT_ITEM.search(x)]
+    return "Осталось: " + ", ".join(left) + "." if left else "Всё заполнено."
 
 
 FAILED_PREFIX = {
@@ -432,15 +446,13 @@ class Worker:
             folder, pdf, letter = await self.build_package(vacancy)
             await self.report(job["id"], "filling", f"Пакет собран: {folder.name}")
             result = await self.fill(job, vacancy, folder, pdf, letter)
-            note = render_note(result, folder)
-            write_apply_md(folder, job, vacancy, note, result.get("answers"))
+            write_apply_md(folder, job, vacancy, render_note(result, folder), result.get("answers"))
+            note = short_note(result)
         except Exception as e:  # noqa: BLE001: любой сбой доходит до бота, запрос не виснет
             log.exception("Запрос %s не выполнен", job["id"])
             await self.report(job["id"], "failed", failure_note(e))
             return
         status = "filled" if result.get("outcome") == "filled" else "failed"
-        if status == "failed":
-            note = FAILED_PREFIX.get(result.get("outcome"), FAILED_PREFIX["no_form"]) + note
         await self.report(job["id"], status, note)
 
     async def run_once(self) -> bool:

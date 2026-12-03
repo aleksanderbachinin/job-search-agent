@@ -203,8 +203,8 @@ def test_render_result_escapes_note():
 
     v = SimpleNamespace(title="PM <AI>")
     text = render_result(v, {"status": "filled", "note": "<b>x</b>"})
-    assert "&lt;AI&gt;" in text and "&lt;b&gt;" in text and "Отправить" in text
-    assert "не получился" in render_result(v, {"status": "failed", "note": None})
+    assert "&lt;AI&gt;" in text and "&lt;b&gt;" in text and len(text.splitlines()) == 2
+    assert render_result(v, {"status": "failed", "note": None}) == "🌐 Не получилось: «PM &lt;AI&gt;»"
 
 
 # ---------- кнопка в боте ----------
@@ -389,7 +389,8 @@ async def test_worker_reports_steps_and_filled_note_without_profile(tmp_path):
     assert await w.run_once()
     assert [r["status"] for r in reports] == ["building", "filling", "filled"]
     note = reports[-1]["note"]
-    assert "Name, CV" in note and "Salary" in note and "+7 900" not in json.dumps(reports)
+    assert note == "Осталось: Salary." and "+7 900" not in json.dumps(reports)
+    assert "Name, CV" in (tmp_path / "pkg" / "APPLY.md").read_text()  # подробности только на Mac
     assert str(tmp_path) not in json.dumps(reports)  # путь на Mac на сервер не уходит
     assert (tmp_path / "pkg" / "APPLY.md").read_text().count(FORM) == 1
 
@@ -417,10 +418,10 @@ async def test_worker_with_empty_queue_does_nothing(tmp_path):
 async def test_values_written_by_model_are_masked_before_server(tmp_path):
     reports = []
     cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path)
-    result = {"outcome": "filled", "filled_fields": ["Phone: +7 900", "Email a@example.com"], "left_for_owner": [], "note": ""}
+    result = {"outcome": "filled", "filled_fields": [], "left_for_owner": ["Phone +7 900", "Email a@example.com"], "note": ""}
     await FakeWorker(cfg, worker_http(reports, ITEM), result=result).run_once()
     note = reports[-1]["note"]
-    assert "+7 900" not in note and "a@example.com" not in note and "Phone: ***" in note
+    assert "+7 900" not in note and "a@example.com" not in note and "Phone ***" in note
 
 
 async def test_unexpected_error_still_reports_failed(tmp_path):
@@ -463,3 +464,10 @@ async def test_open_answers_stay_on_mac(tmp_path):
     await FakeWorker(cfg, worker_http(reports, ITEM), result=result).run_once()
     assert "Secret story" not in json.dumps(reports)
     assert "Secret story about MPSTATS" in (tmp_path / "pkg" / "APPLY.md").read_text()
+
+
+def test_short_note_skips_submit_item_and_handles_nothing_left():
+    left = ["Locations (Denmark, France): решает владелец", "Address: нет в источниках", "Кнопка отправки: владелец"]
+    assert cw.short_note({"outcome": "filled", "left_for_owner": left}) == "Осталось: Locations (Denmark, France), Address."
+    assert cw.short_note({"outcome": "filled", "left_for_owner": []}) == "Всё заполнено."
+    assert cw.short_note({"outcome": "blocked", "note": "long text"}) == "Нужен вход или капча."

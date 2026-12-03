@@ -163,8 +163,5 @@ def render_result(v: Vacancy, job: dict[str, Any]) -> str:
     head = f"«{escape(v.title)}»"
     note = escape(job.get("note") or "")
     if job["status"] == "filled":
-        return (
-            f"🌐 Форма заполнена в Chrome: {head}\n\n{note}\n\n"
-            "Проверьте поля и нажмите «Отправить» сами. После отправки отметьте «✅ Откликнулся»."
-        )
-    return f"🌐 Отклик через Chrome не получился: {head}\n\n{note}"
+        return f"🌐 Форма заполнена: {head}\n{note}".rstrip()
+    return f"🌐 Не получилось: {head}\n{note}".rstrip()
