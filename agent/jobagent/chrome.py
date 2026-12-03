@@ -33,7 +33,7 @@ HH_FEED = re.compile(r"hh\.ru|headhunter", re.IGNORECASE)
 # не пускаем, откликается владелец сам. Ссылка на такую площадку — не форма на сайте компании.
 JOB_BOARDS = re.compile(
     r"(^|\.)(hirify\.me|facancy\.ru|linkedin\.com|getmatch\.ru|habr\.com|superjob\.ru|rabota\.ru|zarplata\.ru"
-    r"|trudvsem\.ru|geekjob\.ru|djinni\.co|indeed\.com|glassdoor\.com|wellfound\.com|t\.me|telegram\.me)$",
+    r"|trudvsem\.ru|geekjob\.ru|dreamjob\.ru|djinni\.co|indeed\.com|glassdoor\.com|wellfound\.com|t\.me|telegram\.me)$",
     re.IGNORECASE,
 )
 

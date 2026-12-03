@@ -289,6 +289,7 @@ def main(argv: list[str] | None = None) -> None:
         from . import chrome_worker
 
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        logging.getLogger("httpx").setLevel(logging.WARNING)  # опрос раз в 30 с не пишем в журнал
         asyncio.run(chrome_worker.run(args.config or chrome_worker.CONFIG_FILE, args.once))
         return
     if args.cmd == "eval":

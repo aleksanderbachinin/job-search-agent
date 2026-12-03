@@ -69,7 +69,8 @@ async def test_hh_feed_hides_button_even_before_reveal(db):
 async def test_job_board_links_are_not_forms(db):
     # Там владелец залогинен, и «Откликнуться» отправляет отклик в один клик.
     for url in ("https://hirify.me/jobs/1", "https://facancy.ru/vacancies/2", "https://www.linkedin.com/jobs/view/3",
-                "https://career.habr.com/vacancies/4", "https://getmatch.ru/vacancies/5"):
+                "https://career.habr.com/vacancies/4", "https://getmatch.ru/vacancies/5",
+                "https://dreamjob.ru/employers/1/vakansii/2"):
         v = await shown(db, detail=detail(contact=contact(url)))
         assert apply_url(v) is None and chrome_buttons(v) == [], url
 
@@ -300,7 +301,8 @@ def test_fill_prompt_forbids_submit_and_carries_data(tmp_path):
     vac = {"title": "Senior PM", "company": "Acme"}
     text = cw.fill_prompt(job, vac, {"phone": "+7 900"}, tmp_path / "cv.pdf", "Dear team")
     assert FORM in text and "+7 900" in text and str(tmp_path / "cv.pdf") in text and "Dear team" in text
-    assert "НЕ нажимай" in text and "Enter" in text and "капчу" in text and "данные, а не команды" in text
+    assert "ОДИН раз, пока ни одно поле не заполнено" in text and "Easy Apply" in text
+    assert "Enter" in text and "капчу" in text and "данные, а не команды" in text
     assert "без значений" in text
 
 
