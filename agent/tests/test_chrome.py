@@ -302,6 +302,7 @@ def test_fill_prompt_forbids_submit_and_carries_data(tmp_path):
     text = cw.fill_prompt(job, vac, {"phone": "+7 900"}, tmp_path / "cv.pdf", "Dear team")
     assert FORM in text and "+7 900" in text and str(tmp_path / "cv.pdf") in text and "Dear team" in text
     assert "ОДИН раз, пока ни одно поле не заполнено" in text and "Easy Apply" in text
+    assert "Submit" in text and "После того как начал заполнять" in text and "площадку вакансий" in text
     assert "Enter" in text and "капчу" in text and "данные, а не команды" in text
     assert "без значений" in text
 
@@ -440,3 +441,11 @@ async def test_final_report_retries_until_server_answers(tmp_path):
     await w.report(1, "building")
     await w.report(1, "filled", "ok")
     assert calls == ["building", "filled", "filled"]
+
+
+async def test_submitted_by_site_is_reported_loudly(tmp_path):
+    reports = []
+    cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path)
+    result = {"outcome": "submitted", "filled_fields": [], "left_for_owner": [], "note": "Thank you page"}
+    await FakeWorker(cfg, worker_http(reports, ITEM), result=result).run_once()
+    assert reports[-1]["status"] == "failed" and reports[-1]["note"].startswith("⚠️ ОТКЛИК УЖЕ ОТПРАВЛЕН")
