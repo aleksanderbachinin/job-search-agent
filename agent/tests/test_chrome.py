@@ -471,3 +471,12 @@ def test_short_note_skips_submit_item_and_handles_nothing_left():
     assert cw.short_note({"outcome": "filled", "left_for_owner": left}) == "Осталось: Locations (Denmark, France), Address."
     assert cw.short_note({"outcome": "filled", "left_for_owner": []}) == "Всё заполнено."
     assert cw.short_note({"outcome": "blocked", "note": "long text"}) == "Нужен вход или капча."
+
+
+def test_avito_form_opens_frame_address_directly():
+    # Форма Авито во фрейме с careers.avito.ru: на странице career.avito.com поле файла агенту не видно.
+    uid = "d3eb6cec-008d-4fa7-9ca4-cf24b3793030"
+    expected = f"https://careers.avito.ru/publications/{uid}/response"
+    assert cw.form_url(f"https://career.avito.com/publications/upravlenie-produktom/{uid}/") == expected
+    assert cw.form_url(f"https://career.avito.com/publications/{uid}?utm=x") == expected
+    assert cw.form_url(FORM) == FORM

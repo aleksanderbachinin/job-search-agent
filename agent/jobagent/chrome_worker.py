@@ -158,6 +158,25 @@ def package_dir(cfg: WorkerConfig, vacancy: dict[str, Any], today: date | None =
     return cfg.applications_dir / f"applications_{day}" / f"{company}_{role}"
 
 
+# Сайты, где форма отклика встроена во фрейм с другого домена: инструменты Claude in Chrome не видят
+# полей внутри такого фрейма, и резюме не загрузить. Агент открывает адрес фрейма напрямую.
+FRAMED_FORMS = [
+    # Авито: career.avito.com/publications/<раздел>/<id>/ → careers.avito.ru/publications/<id>/response
+    (
+        re.compile(r"^https?://career\.avito\.com/publications/(?:[^/]+/)?([0-9a-f-]{36})/?(?:[?#].*)?$", re.IGNORECASE),
+        "https://careers.avito.ru/publications/{0}/response",
+    ),
+]
+
+
+def form_url(url: str) -> str:
+    """Адрес, где поля формы видны агенту: для сайтов с формой во фрейме это адрес самого фрейма."""
+    for pattern, template in FRAMED_FORMS:
+        if m := pattern.match(url):
+            return template.format(*m.groups())
+    return url
+
+
 def untrusted(text: Any) -> str:
     """Текст от работодателя (название, компания, письмо по его вакансии) не закрывает блоки промпта."""
     return str(text or "").replace("<", "‹").replace(">", "›")
@@ -413,6 +432,7 @@ class Worker:
         return folder, folder / built.filename, built.letter_text
 
     async def fill(self, job: dict[str, Any], vacancy: dict[str, Any], folder: Path, pdf: Path, letter: str) -> dict:
+        job = {**job, "url": form_url(job["url"])}
         prompt = fill_prompt(job, vacancy, form_profile(self.cfg.profile), pdf, letter, experience_file(self.cfg))
         proc = await asyncio.create_subprocess_exec(
             *fill_command(self.cfg, folder),
