@@ -284,6 +284,18 @@ def test_uae_feed_detected_and_exempt_from_format_rules():
     assert not rules.format_exempt(plain)
 
 
+FD_FEED = [{"id": 97536, "name": "Forward Deployed / AI Deployment (PM-side): remote or relocation (TG)"}]
+
+
+def test_fd_feed_detected_by_name():
+    plain = [{"id": 31447, "name": "Product Manager — remote/hybrid (TG)"}]
+    assert rules.fd_feed(FD_FEED + plain)
+    assert rules.fd_feed([{"id": 97536, "name": "Forward Deployed / AI Deployment (PM-side)"}])
+    assert rules.fd_feed([{"id": 1, "name": "Forward-deployed roles"}])
+    assert rules.fd_feed([{"id": 1, "name": "FDE remote"}])
+    assert not rules.fd_feed(plain) and not rules.fd_feed(UAE_FEED) and not rules.fd_feed([])
+
+
 def test_usa_only_remote_rejected():
     assert rules.check_card({**CARD, "remote_type": "usa"}) == "удалёнка только из США"
     assert rules.check_card({**CARD, "remote_type": "usa"}, relocation=True) is None
@@ -438,6 +450,19 @@ async def test_pipeline_uae_feed_ignores_format_and_team_stop_factors(db, stop, 
     await p.process_safely(await db.next_queued())
     v = await db.get(CARD["slug"])
     assert (v.status == "shown") is shown
+
+
+@pytest.mark.parametrize(
+    ("stop", "shown"), [("foreign_team", True), ("office", False), ("no_russia", False), ("dev_required", False)]
+)
+async def test_pipeline_fd_feed_ignores_only_foreign_team(db, stop, shown):
+    await db.upsert_card(CARD, FD_FEED, source="webhook")
+    p = Pipeline(db, FakeHirify(detail()), StopScorer([stop], ru_label="foreign", score=4), FakeSink(), 4, 7)
+    await p.process_safely(await db.next_queued())
+    v = await db.get(CARD["slug"])
+    assert (v.status == "shown") is shown
+    if not shown:
+        assert v.stage == stop
 
 
 async def test_pipeline_known_company_label_goes_to_model_and_skips_linkedin(db):

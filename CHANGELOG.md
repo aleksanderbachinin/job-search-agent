@@ -4,6 +4,11 @@
 
 ## 2026-12-04
 
+**Иностранная команда в ленте Forward Deployed не отсев.** FD-роли почти всегда в иностранных компаниях (Atlassian, OpenAI, Celonis, Lazer, n8n), и вето «иностранная команда» отсеивало их, а Sonnet снижал оценку до 1–2. Теперь для вакансий из ленты 97536 (название ленты со словами «Forward Deployed» или «FDE») вето не действует и оценку не снижает, как в ленте ОАЭ. Формат, переезд, требования к коду и остальные стоп-факторы действуют как обычно.
+
+- Eval на 10 FD-вакансиях из рабочей базы: вето `foreign_team` 3 → 0. Atlassian Principal FD PM 2 → 3. OpenAI Deployment Lead и Celonis Lead Value Engineer остались на 1: обязательны японский и португальский.
+- Eval на 20 обычных вакансиях: ложных отсевов нет, сдвиги ±1 в пределах разброса.
+
 **Forward Deployed и внедрение AI.** Новое направление поиска: FD PM, Forward Deployed Engineer, Deployment Strategist, AI Implementation. Лента Hirify 97536 «Forward Deployed / AI Deployment (PM-side)».
 
 - Раньше такие вакансии отсеивались по слову «Engineer» в названии: в базе 39 таких за пять недель (Field Deployment Engineer Gitmax, FDE Beam AI, Ariverse и другие). Теперь они идут к оценке, а что требуется по коду, решает Sonnet по полному тексту.

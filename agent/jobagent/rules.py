@@ -114,11 +114,30 @@ STOP_FACTORS = {
 }
 # В ленте ОАЭ кандидат переезжает сам, иностранная команда там норма.
 UAE_EXEMPT_STOPS = frozenset({"office", "no_russia", "foreign_team"})
+# Лента Forward Deployed: почти все такие роли в иностранных компаниях, кандидат на них согласен.
+# Формат, переезд и требования к коду там действуют как обычно.
+FD_FEED = re.compile(r"forward[\s-]?deploy|\bfde\b", re.IGNORECASE)
+FD_EXEMPT_STOPS = frozenset({"foreign_team"})
 
 
 def uae_feed(feeds: list[dict[str, Any]]) -> bool:
     """Пришла ли вакансия из ленты ОАЭ (по названию ленты)."""
     return any(UAE_FEED.search(str(f.get("name") or "")) for f in feeds)
+
+
+def fd_feed(feeds: list[dict[str, Any]]) -> bool:
+    """Пришла ли вакансия из ленты Forward Deployed (по названию ленты)."""
+    return any(FD_FEED.search(str(f.get("name") or "")) for f in feeds)
+
+
+def exempt_stops(feeds: list[dict[str, Any]]) -> frozenset[str]:
+    """Стоп-факторы, которые для вакансии из этих лент не отсеивают."""
+    out: frozenset[str] = frozenset()
+    if uae_feed(feeds):
+        out |= UAE_EXEMPT_STOPS
+    if fd_feed(feeds):
+        out |= FD_EXEMPT_STOPS
+    return out
 
 
 def format_exempt(feeds: list[dict[str, Any]]) -> bool:

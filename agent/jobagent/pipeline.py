@@ -303,10 +303,12 @@ class Pipeline:
     def _vetoes(stops: list[str], feeds: list[dict], known: dict | None, ru_label: str) -> list[str]:
         """Стоп-факторы, которые отсеивают. «Иностранная команда» без метки ❌ не отсев (код без
         доказательств), метка ❌ без кода тоже: владелец видит её в карточке. В ленте ОАЭ формат и
-        команда не отсев; метка владельца «RU-компания» снимает вето команды."""
+        команда не отсев, в ленте Forward Deployed команда не отсев; метка владельца «RU-компания»
+        снимает вето команды."""
         if ru_label != "foreign":
             stops = [s for s in stops if s != "foreign_team"]
-        out = [s for s in dict.fromkeys(stops) if not (rules.uae_feed(feeds) and s in rules.UAE_EXEMPT_STOPS)]
+        exempt = rules.exempt_stops(feeds)
+        out = [s for s in dict.fromkeys(stops) if s not in exempt]
         if known and known["source"] == "owner" and known["ru_label"] != "foreign":
             out = [s for s in out if s != "foreign_team"]
         return out
