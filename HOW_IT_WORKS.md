@@ -92,15 +92,15 @@
 - удалёнку, на которую берут только из США (`remote_type=usa`), кроме вакансий из лент с релокацией и ОАЭ;
 - вакансии, где формат указан, а удалёнки в нём нет: только гибрид, только офис или офис и гибрид. Если формат не указан или среди форматов есть удалёнка, вакансия проходит. Вакансии из ленты с релокацией (в названии ленты есть «relocation») и из ленты ОАЭ (в названии есть «UAE», «ОАЭ» или «Emirates») правило не трогает: офис с переездом там подходит, в ОАЭ даже без релокационной поддержки;
 - роли, которые точно не про вас: product designer, product analyst, data analyst, data scientist, UX/UI;
-- роли не по профилю по названию: developer, engineer, designer, analyst, QA, DevOps, recruiter, HR, sales, account manager, support, copywriter, SMM, бухгалтер, юрист. Этот список срабатывает, только если в названии **нет** слов product, продукт, PO, PM, PMM, growth, рост, marketing, маркетолог, CPO, builder. Поэтому «AI Product Engineer» проходит, а «Backend Engineer» нет.
+- роли не по профилю по названию: developer, engineer, designer, analyst, QA, DevOps, recruiter, HR, sales, account manager, support, copywriter, SMM, бухгалтер, юрист. Этот список срабатывает, только если в названии **нет** слов product, продукт, PO, PM, PMM, growth, рост, marketing, маркетолог, CPO, builder. Поэтому «AI Product Engineer» проходит, а «Backend Engineer» нет. Так же проходят Forward Deployed и роли внедрения AI: forward deployed, field deployment, deployment strategist/lead/manager, AI deployment, AI implementation, AI adoption, FDE, «внедрение ИИ». Голое «deployment» не спасает: «DevOps Engineer (Deployment Automation)» отсеивается.
 
 ### Шаг 3. Haiku по карточке (доли цента)
 
 Быстрая модель смотрит на карточку: название, грейды, навыки, специализацию. Ей дан только пункт «Роль» из «Критериев кандидата»: сферу, формат и стоп-факторы по карточке не проверить. Модель называет **семейство роли**, а отсеивает код по этому ответу, как в шаге 4б:
-- дальше идут `product`, `growth_pmm`, `ai_builder` и `other_unclear` (любое сомнение);
-- отсеиваются `developer`, `designer`, `analyst`, `sales_support_hr`, `marketing_no_product`.
+- дальше идут `product`, `growth_pmm`, `ai_builder`, `forward_deployed` (Forward Deployed, Deployment Strategist, AI Implementation: что требуется по коду, решает оценка по тексту) и `other_unclear` (любое сомнение);
+- отсеиваются `developer` (в том числе архитекторы решений), `designer`, `analyst`, `sales_support_hr`, `marketing_no_product`.
 
-Домен, сферу, регион и формат модель не оценивает: Product Manager (Payments), Product Manager (Ecommerce) и PM в EdTech идут дальше, их решает оценка по полному тексту. Проверка `cli eval triage --gold evals/triage_gold.json` на 144 размеченных вакансиях (2026-12-02): прежний промпт отсеивал 3 из 64 откликов и 26 из 42 продуктовых ролей по домену, новый ни одной; непродуктовых отсеивает 33 из 38, как раньше.
+Домен, сферу, регион и формат модель не оценивает: Product Manager (Payments), Product Manager (Ecommerce) и PM в EdTech идут дальше, их решает оценка по полному тексту. Проверка `cli eval triage --gold evals/triage_gold.json` на 144 размеченных вакансиях (2026-12-02): прежний промпт отсеивал 3 из 64 откликов и 26 из 42 продуктовых ролей по домену, новый ни одной; непродуктовых отсеивает 33 из 38, как раньше. С FD-ролями (2026-12-04, 161 вакансия): 13 FD-ролей проходят все, непродуктовых отсеяно 38 из 42.
 
 ### Шаг 4. Полный текст и свежесть (одно открытие из 1000 в день)
 

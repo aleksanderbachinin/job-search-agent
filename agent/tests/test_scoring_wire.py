@@ -218,6 +218,7 @@ def test_role_profile_has_role_but_not_sphere_or_format():
         ("product", True),
         ("growth_pmm", True),
         ("ai_builder", True),
+        ("forward_deployed", True),
         ("other_unclear", True),
         ("developer", False),
         ("designer", False),

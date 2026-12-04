@@ -40,7 +40,11 @@ HARD_REJECT = re.compile(
 
 # Слова целевых ролей: если они есть, название не отсеиваем.
 KEEP = re.compile(
-    r"product|продукт|\bpo\b|\bpm\b|\bpmm\b|growth|рост|маркетолог|marketing|cpo|builder",
+    r"product|продукт|\bpo\b|\bpm\b|\bpmm\b|growth|рост|маркетолог|marketing|cpo|builder"
+    # Forward Deployed и внедрение AI у клиентов: «Engineer» в названии ещё не значит разработку,
+    # что требуется по коду, решает оценка по полному тексту. Голое «deployment» не берём: DevOps.
+    r"|forward[\s-]?deploy|field\s+deploy|deployment\s+(?:strateg|lead|manager)"
+    r"|\bai\s+(?:deployment|implementation|adoption)|\bfde\b|внедрени\w*\s+(?:ии|ai)\b",
     re.IGNORECASE,
 )
 

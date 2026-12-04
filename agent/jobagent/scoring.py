@@ -44,7 +44,14 @@ role_family: код семейства роли.
 - ai_builder: AI Product Builder, AI-native Product Owner, AI Product Engineer и роли, где продукт
   собирают AI-инструментами. Product Engineer с обязательным стеком разработки (Java, PHP, Go,
   Swift, Kotlin, React) — это developer.
-- developer: разработчики и инженеры, QA, DevOps, MLOps, ML и data science, security engineer.
+- forward_deployed: Forward Deployed Engineer, PM или Strategist, Field Deployment Engineer,
+  Deployment Strategist, AI Implementation и AI Deployment (Engineer, Specialist, Manager, Lead),
+  AI Solutions Engineer и AI Consultant по внедрению у клиентов. Это внедрение AI-продукта
+  у клиента: discovery, требования, настройка агентов. Слово Engineer в названии не делает роль
+  developer: что требуется по коду, проверят следующие шаги по полному тексту.
+- developer: разработчики и инженеры, QA, DevOps, MLOps, ML и data science, security engineer,
+  архитекторы решений (Solutions Architect). Разработчик, у которого FD только в скобках
+  («Backend Engineer (Forward Deployment)»), тоже developer.
 - designer: дизайнеры, 3D, креативы, моушн.
 - analyst: аналитики данных, продуктовые, бизнес- и системные аналитики без управления продуктом.
 - sales_support_hr: продажи и bizdev, поддержка, аккаунт-менеджмент, HR и рекрутинг, операционные
@@ -89,7 +96,9 @@ condition — код условия отсева, которое подтвер�
 - junior: все указанные грейды — trainee, intern или junior.
 - not_product: роль — разработчик, инженер, дизайнер, аналитик, продажи, поддержка, HR
   или проджект без продуктовых задач. Growth, product marketing и руководство продуктом —
-  подходящие роли, а не not_product.
+  подходящие роли, а не not_product. Forward Deployed, Deployment Strategist и AI Implementation
+  (внедрение AI у клиентов) тоже не not_product, даже с Engineer в названии: требования к коду
+  оценит следующий шаг.
 Если факты из reason не подтверждают условие однозначно, condition = none.
 
 Вакансия с condition = none идёт на подробную оценку. Ошибочный отсев теряет подходящую
@@ -184,7 +193,7 @@ class TriageAnswer(BaseModel):
     # Причина идёт первой: модель пишет поля по порядку схемы и решает после того, как назвала факты.
     reason: str = Field(description="Что в карточке говорит о роли, одна фраза")
     role_family: Literal[
-        "product", "growth_pmm", "ai_builder", "developer", "designer", "analyst",
+        "product", "growth_pmm", "ai_builder", "forward_deployed", "developer", "designer", "analyst",
         "sales_support_hr", "marketing_no_product", "other_unclear",
     ] = Field(description="Код семейства роли")
 

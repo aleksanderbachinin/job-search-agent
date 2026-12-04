@@ -1,6 +1,6 @@
 {
  "step": "triage",
- "about": "Разметка для eval triage (cli eval triage --gold evals/triage_gold.json --db <снимок>). pass: роль продуктовая, triage должен пропустить (домен и сферу решает оценка по полному тексту). reject: роль явно не продуктовая. Собрана 2026-12-02 из снимка базы: отклики владельца, отказы triage с 16.11 с продуктовым названием и явные непродуктовые роли.",
+ "about": "Разметка для eval triage (cli eval triage --gold evals/triage_gold.json --db <снимок>). pass: роль продуктовая, triage должен пропустить (домен и сферу решает оценка по полному тексту). reject: роль явно не продуктовая. Собрана 2026-12-02 из снимка базы: отклики владельца, отказы triage с 16.11 с продуктовым названием и явные непродуктовые роли. 2026-12-04: добавлены FD-роли (Forward Deployed, deployment strategist, AI implementation): pass, архитекторы и Python-инженеры под FD-вывеской: reject.",
  "items": [
   {
    "vacancy_id": 1318960,
@@ -865,6 +865,108 @@
    "expect": "reject",
    "title": "Специалист по 3D-продукту",
    "note": "не продуктовая роль: разработчик, QA, дизайнер, продажи или маркетинг без продукта"
+  },
+  {
+   "vacancy_id": 1526493,
+   "expect": "pass",
+   "title": "Field Deployment Engineer (AI)",
+   "note": "FD-роль (с 2026-12-04 подходит): что требуется по коду, решает оценка по тексту"
+  },
+  {
+   "vacancy_id": 1516221,
+   "expect": "pass",
+   "title": "Forward Deployed Engineer (AI)",
+   "note": "FD-роль (с 2026-12-04 подходит): что требуется по коду, решает оценка по тексту"
+  },
+  {
+   "vacancy_id": 1342143,
+   "expect": "pass",
+   "title": "Forward Deployed Engineer (AI)",
+   "note": "FD-роль (с 2026-12-04 подходит): что требуется по коду, решает оценка по тексту"
+  },
+  {
+   "vacancy_id": 1532928,
+   "expect": "pass",
+   "title": "Forward Deployed Engineer (AI-Native Transformation)",
+   "note": "FD-роль (с 2026-12-04 подходит): что требуется по коду, решает оценка по тексту"
+  },
+  {
+   "vacancy_id": 1519377,
+   "expect": "pass",
+   "title": "Forward Deployment Engineer (AI Solutions)",
+   "note": "FD-роль (с 2026-12-04 подходит): что требуется по коду, решает оценка по тексту"
+  },
+  {
+   "vacancy_id": 1484411,
+   "expect": "pass",
+   "title": "Forward Deployed Engineer (AI Agents)",
+   "note": "FD-роль (с 2026-12-04 подходит): что требуется по коду, решает оценка по тексту"
+  },
+  {
+   "vacancy_id": 1538819,
+   "expect": "pass",
+   "title": "AI Solutions Engineer (FDE, Fintech)",
+   "note": "FD-роль (с 2026-12-04 подходит): что требуется по коду, решает оценка по тексту"
+  },
+  {
+   "vacancy_id": 999873,
+   "expect": "pass",
+   "title": "AI Deployment Engineer (AI)",
+   "note": "FD-роль (с 2026-12-04 подходит): что требуется по коду, решает оценка по тексту"
+  },
+  {
+   "vacancy_id": 1364295,
+   "expect": "pass",
+   "title": "Deployment Strategist Lead - Middle East (AI)",
+   "note": "FD-роль (с 2026-12-04 подходит): что требуется по коду, решает оценка по тексту"
+  },
+  {
+   "vacancy_id": 1502218,
+   "expect": "pass",
+   "title": "Implementation Specialist (AI)",
+   "note": "FD-роль (с 2026-12-04 подходит): что требуется по коду, решает оценка по тексту"
+  },
+  {
+   "vacancy_id": 1468541,
+   "expect": "pass",
+   "title": "AI Implementation Specialist (Anthropic)",
+   "note": "FD-роль (с 2026-12-04 подходит): что требуется по коду, решает оценка по тексту"
+  },
+  {
+   "vacancy_id": 1534358,
+   "expect": "pass",
+   "title": "AI Consultant",
+   "note": "FD-роль (с 2026-12-04 подходит): что требуется по коду, решает оценка по тексту"
+  },
+  {
+   "vacancy_id": 1443135,
+   "expect": "pass",
+   "title": "Principal Forward Deployed Product Manager (AI)",
+   "note": "FD-роль (с 2026-12-04 подходит): что требуется по коду, решает оценка по тексту"
+  },
+  {
+   "vacancy_id": 1537570,
+   "expect": "reject",
+   "title": "Forward Deployed Architect (AI)",
+   "note": "архитектор или разработчик под FD-вывеской: инженерная роль"
+  },
+  {
+   "vacancy_id": 1500185,
+   "expect": "reject",
+   "title": "AI Solutions Architect",
+   "note": "архитектор или разработчик под FD-вывеской: инженерная роль"
+  },
+  {
+   "vacancy_id": 396088,
+   "expect": "reject",
+   "title": "Solutions Architect (Snowflake AI & Migrations)",
+   "note": "архитектор или разработчик под FD-вывеской: инженерная роль"
+  },
+  {
+   "vacancy_id": 1353595,
+   "expect": "reject",
+   "title": "Senior Python Engineer (Forward Deployment)",
+   "note": "архитектор или разработчик под FD-вывеской: инженерная роль"
   }
  ]
 }

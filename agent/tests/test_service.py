@@ -169,6 +169,17 @@ def test_vacancy_id_from_slug():
         ("QA Engineer", True),
         ("Sales Manager", True),
         ("Chief of Staff", False),
+        # Forward Deployed и внедрение AI у клиентов: что требуется по коду, решает полный текст.
+        ("Forward Deployed Engineer (AI)", False),
+        ("Forward-Deployed Strategist (AI)", False),
+        ("Field Deployment Engineer (AI)", False),
+        ("AI Deployment Engineer (AI)", False),
+        ("AI Implementation Engineer", False),
+        ("AI Solutions Engineer (FDE, Fintech)", False),
+        ("Инженер по внедрению ИИ", False),
+        ("Solutions Engineer, Post-Sale (AI/Automation)", True),
+        ("DevOps Engineer (Deployment Automation)", True),
+        ("Implementation Engineer (Java)", True),
     ],
 )
 def test_title_rules(title, rejected):
