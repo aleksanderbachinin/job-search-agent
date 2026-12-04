@@ -44,7 +44,8 @@ ALERT_AFTER_FAILURES = 3
 TITLE_KEEP = re.compile(
     r"product|продукт(?!ы\s+питани|ов\s+питани)|продакт|\b[cс][pр][oо]\b|\bpmm?\b|\bpo\b|owner|growth"
     r"|\bрост|builder|\bai\b|\bai-|\bии\b|\bии-|\bllm|gen\s?ai|искусственн\w*\s+интеллект"
-    r"|monetiz|монетизац|retention|lifecycle|activation|активац",
+    r"|monetiz|монетизац|retention|lifecycle|activation|активац"
+    r"|forward[\s-]?deploy|deployment\s+strateg|\bfde\b",
     re.IGNORECASE,
 )
 

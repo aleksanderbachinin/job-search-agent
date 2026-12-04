@@ -40,13 +40,30 @@ HARD_REJECT = re.compile(
 
 # Слова целевых ролей: если они есть, название не отсеиваем.
 KEEP = re.compile(
-    r"product|продукт|\bpo\b|\bpm\b|\bpmm\b|growth|рост|маркетолог|marketing|cpo|builder"
-    # Forward Deployed и внедрение AI у клиентов: «Engineer» в названии ещё не значит разработку,
-    # что требуется по коду, решает оценка по полному тексту. Голое «deployment» не берём: DevOps.
-    r"|forward[\s-]?deploy|field\s+deploy|deployment\s+(?:strateg|lead|manager)"
-    r"|\bai\s+(?:deployment|implementation|adoption)|\bfde\b|внедрени\w*\s+(?:ии|ai)\b",
+    r"product|продукт|\bpo\b|\bpm\b|\bpmm\b|growth|рост|маркетолог|marketing|cpo|builder",
     re.IGNORECASE,
 )
+
+# Forward Deployed и внедрение AI у клиентов (с 2026-12-04): «Engineer» в названии ещё не значит
+# разработку, что требуется по коду, решает оценка по полному тексту. Голое «deployment» не берём:
+# это DevOps. Спасает название, только если в нём нет явной инженерной роли (FD_ENGINEERING).
+FD_KEEP = re.compile(
+    r"forward[\s-]?deploy|field\s+deploy|deployment\s+(?:strateg|lead|manager)"
+    r"|\bai\s+(?:deployment|implementation|adoption)|\bai\s+solutions?\s+(?:engineer|consultant)|\bfde\b"
+    r"|(?:implementation|deployment)\b[^()]*\(\s*(?:ai|llm|gen\s?ai)\b"
+    r"|внедрени\w*\s+(?:ии|ai|llm|искусственн)",
+    re.IGNORECASE,
+)
+FD_ENGINEERING = re.compile(
+    r"devops|\bsre\b|mlops|\b(?:data|ml|software|backend|frontend|full-?stack|python|java)\s+engineer"
+    r"|developer|разработчик|architect|архитектор",
+    re.IGNORECASE,
+)
+
+
+def keeps_title(title: str) -> bool:
+    """Есть ли в названии слова целевых ролей: тогда стоп-слова его не отсеивают."""
+    return bool(KEEP.search(title)) or bool(FD_KEEP.search(title) and not FD_ENGINEERING.search(title))
 
 # Роли не по профилю. Срабатывают, только если в названии нет слов из KEEP.
 STOP = re.compile(
@@ -142,7 +159,7 @@ def check_card(card: dict[str, Any], relocation: bool = False) -> str | None:
     title = card.get("title") or ""
     if HARD_REJECT.search(title):
         return f"роль не по профилю: {title}"
-    if not KEEP.search(title) and STOP.search(title):
+    if not keeps_title(title) and STOP.search(title):
         return f"роль не по профилю: {title}"
     return None
 

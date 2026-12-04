@@ -180,6 +180,20 @@ def test_vacancy_id_from_slug():
         ("Solutions Engineer, Post-Sale (AI/Automation)", True),
         ("DevOps Engineer (Deployment Automation)", True),
         ("Implementation Engineer (Java)", True),
+        ("AI Solutions Engineer", False),
+        ("Senior AI Solutions Engineer", False),
+        ("Implementation Engineer (AI)", False),
+        ("Deployment Engineer (AI Agents)", False),
+        ("Deployment Strategist Lead - Middle East (AI)", False),
+        ("Инженер по внедрению LLM", False),
+        ("Инженер по внедрению искусственного интеллекта", False),
+        # Инженерная роль с FD-словами остаётся инженерной.
+        ("DevOps Engineer, Deployment Lead", True),
+        ("Data Engineer (AI Implementation)", True),
+        ("ML Engineer, AI Deployment", True),
+        ("MLOps Engineer - AI Deployment", True),
+        ("Software Engineer, Forward Deployed", True),
+        ("Senior Python Developer (FDE team)", True),
     ],
 )
 def test_title_rules(title, rejected):

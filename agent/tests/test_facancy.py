@@ -73,6 +73,8 @@ def test_html_to_text_keeps_paragraphs_and_list_items():
         ("CPO продукта \"Фронт платформы финансовых сервисов\" в Сбер", True),
         ("Head of Business Operations в международную AI-first компанию", True),
         ("Head of Growth в финтех", True),
+        ("Forward Deployed Engineer в международную компанию", True),
+        ("Руководитель внедрения в IT-компанию", False),
         ("Бренд-менеджер Posie в ювелирную группу АЛРОСА", False),
         ("Операционный директор в розничную сеть (Продукты питания)", False),
         ("Бренд-менеджер в компанию-производитель продукции для домашних животных", False),
