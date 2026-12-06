@@ -22,11 +22,24 @@ from typing import Any, Literal
 import anthropic
 from pydantic import BaseModel, Field, ValidationError
 
+from . import rules
 from .db import Vacancy
 from .factcheck import Violation, check_letter, check_resume
 from .facts import FactBase, parse_facts
 from .package_models import Claim, Lang, LetterDraft, Requirement, RequirementMap, ResumeDraft, RoleType
-from .package_rules import COMPOSITION, EMPLOYER_NAMES, NESTING, NESTING_ROLE_TYPES, NEVER, REQUIRED, bullet_limits
+from .package_rules import (
+    COMPOSITION,
+    EMPLOYER_NAMES,
+    FD_HEADLINE,
+    FD_ROLE_TYPE,
+    FD_TEMPLATE,
+    NESTING,
+    NESTING_ROLE_TYPES,
+    NEVER,
+    REQUIRED,
+    SIDE_PROJECTS,
+    bullet_limits,
+)
 from .pdf import LOCATION_LINE, NAME, Contacts, PackageError, fit_one_page
 from .scoring import CACHE_1H, EXPERIENCE_DIR, MASTER_RESUME, Usage, vacancy_for_prompt
 from .textchecks import pdf_filename, replace_dashes, vacancy_language
@@ -64,6 +77,7 @@ ON_VIOLATION: dict[str, Literal["remove", "dash", "warn", "fail", "title"]] = {
     "headline": "fail",
     "language": "remove",
     "language_doc": "fail",
+    "side_project": "remove",
 }
 
 # Код PackageError для нарушения класса fail: язык всего документа — это «language».
@@ -109,6 +123,15 @@ RESUME_INSTRUCTIONS = f"""Ты пишешь резюме кандидата по
   строки, пункт места работы не длиннее двух строк (около 150 символов). Что не влезет, код
   срежет сам: сначала пункты младших мест, затем последние строки навыков и summary, поэтому
   самое важное ставь первым.
+- Личные проекты (коды JOBAG и PALM) — не места работы: никогда не ставь их в jobs и не давай им
+  должность (никакого «Builder»). Они идут только в side_projects: не больше одного пункта на
+  проект, project — код проекта, пункт ссылается только на его факты. Название проекта и ссылку
+  код подставит сам перед text через двоеточие («Название: text»), поэтому text продолжает строку:
+  со строчной буквы (кроме названий), без повтора названия и пометок вроде «pre-launch» из него.
+  Пункт короткий, около 200 символов. Раздел необязателен:
+  бери проект, если он закрывает требования вакансии (AI-агенты, evals, RAG, интеграции).
+- В summary и письме личный проект можно упомянуть только как личный проект: не как работу, не
+  как текущую должность и без «Builder».
 - headline — ровно одно из разрешённых позиционирований.
 - Весь текст на языке из запроса; названия инструментов как в файле опыта.
 - Без длинных и средних тире.
@@ -201,6 +224,23 @@ class BuiltPackage:
     # Коды мест работы проверенного черновика по порядку: пути jobs[i] в removed указывают на них,
     # даже если место потом убрано целиком.
     job_employers: list[str] = field(default_factory=list)
+    # Шаблон резюме: "fde" для семейства forward_deployed, None — обычная сборка.
+    template: str | None = None
+
+
+def is_forward_deployed(v: Vacancy) -> bool:
+    """Семейство forward_deployed: вакансия из ленты Forward Deployed или с FD-названием.
+
+    Семейство из шага triage в базе не хранится, поэтому решают те же правила, что спасают
+    FD-названия от стоп-слов (rules.keeps_title). Инженерные роли (FD_ENGINEERING) сюда не
+    попадают и из ленты FD."""
+    title = v.title or (v.detail or {}).get("title") or ""
+    return rules.fd_title(title) or (rules.fd_feed(v.feeds) and not rules.FD_ENGINEERING.search(title))
+
+
+def allowed_headlines(fb: FactBase, template: str | None) -> tuple[str, ...]:
+    """Разрешённые заголовки: у FD-шаблона один, его, иначе позиционирования из файла опыта."""
+    return (FD_HEADLINE,) if template == "fde" else fb.headlines
 
 
 def render_letter(draft: LetterDraft, contacts: Contacts, lang: Lang) -> str:
@@ -247,7 +287,14 @@ def _rules_text(fb: FactBase) -> str:
             f"только в резюме типа {', '.join(sorted(NESTING_ROLE_TYPES))}. Других вложений нет."
         )
     lines.append("Пунктов: от 3 до 4 у первых трёх мест работы, 1 или 2 у остальных.")
-    lines.append("Пункт навыков ссылается только на факты SKILL-… и PROF-….")
+    lines.append(
+        f"Личные проекты {', '.join(SIDE_PROJECTS)} — не места работы: в jobs не берутся никогда, "
+        "должности у них нет. Только раздел side_projects, по одному пункту на проект."
+    )
+    lines.append(
+        "Пункт навыков ссылается только на факты SKILL-…, PROF-… и личных проектов "
+        f"({', '.join(SIDE_PROJECTS)})."
+    )
     lines.append("Места работы: название в резюме и допустимые должности (title):")
     codes = dict.fromkeys(code for composition in COMPOSITION.values() for code in composition)
     for code in codes:
@@ -307,6 +354,19 @@ def _redo_block(previous: BaseModel | None, feedback: str | None) -> str:
     return "\n\n".join(parts)
 
 
+def _without_dashes(resume: ResumeDraft) -> ResumeDraft:
+    """Тире в тексте резюме кодом: в фактах бывают диапазоны «1–5», в резюме тире не бывает."""
+    def fix(claims: list) -> list:
+        return [c.model_copy(update={"text": replace_dashes(c.text)}) for c in claims]
+
+    return resume.model_copy(update={
+        "summary": fix(resume.summary),
+        "jobs": [job.model_copy(update={"bullets": fix(job.bullets)}) for job in resume.jobs],
+        "skills": fix(resume.skills),
+        "side_projects": fix(resume.side_projects),
+    })
+
+
 def _is_letter_path(path: str) -> bool:
     return path == "letter" or path.startswith(("letter.", "letter["))
 
@@ -329,6 +389,7 @@ def _semantic_claims(resume: ResumeDraft, letter: LetterDraft) -> list[tuple[str
     for i, job in enumerate(resume.jobs):
         out += [(f"jobs[{i}].bullets[{j}]", c) for j, c in enumerate(job.bullets)]
     out += [(f"skills[{i}]", c) for i, c in enumerate(resume.skills)]
+    out += [(f"side_projects[{i}]", c) for i, c in enumerate(resume.side_projects)]
     out = [(path, c) for path, c in out if c.facts]
     out += [(f"letter[{i}]", s) for i, s in enumerate(letter.sentences)]
     if letter.subject is not None:
@@ -365,6 +426,8 @@ class PackageBuilder:
             ),
             "cache_control": CACHE_1H,
         }
+        # Шаблон FD без контактов: структура и стиль, факты только из файла опыта.
+        self.fd_template = (knowledge_dir / FD_TEMPLATE).read_text(encoding="utf-8")
         self.map_system = [knowledge, {"type": "text", "text": MAP_INSTRUCTIONS}]
         self.resume_system = [knowledge, {"type": "text", "text": RESUME_INSTRUCTIONS}]
         self.letter_system = [
@@ -433,6 +496,7 @@ class PackageBuilder:
             f"Тип вакансии: {role_type}. Места работы в этом порядке: {', '.join(COMPOSITION[role_type])}; "
             f"обязательны: {', '.join(sorted(REQUIRED[role_type]))}.",
             f"Язык резюме: {ctx.lang}.",
+            self._template_block(ctx.template),
             "<requirement_map>\n" + ctx.req_map.model_dump_json(indent=1) + "\n</requirement_map>",
             ctx.vacancy,
             _redo_block(ctx.previous.resume if ctx.previous else None, ctx.feedback),
@@ -440,8 +504,36 @@ class PackageBuilder:
         if rejected is not None:
             parts.append(_violations_block(*rejected))
         content = "\n\n".join(p for p in parts if p)
-        return await self._generate(
+        resume, usage = await self._generate(
             "package_resume", "резюме", self.gen_model, self.resume_system, content, ResumeDraft, 16000
+        )
+        if ctx.template == "fde":
+            # Заголовок шаблона задаёт код: модель могла взять другое позиционирование.
+            resume = resume.model_copy(update={"headline": FD_HEADLINE})
+        return resume, usage
+
+    def _template_block(self, template: str | None) -> str:
+        if template != "fde":
+            return ""
+        return (
+            "Вакансия семейства Forward Deployed: резюме строится по шаблону <resume_template> "
+            "(ручное резюме кандидата под такие роли).\n"
+            f"- headline: ровно «{FD_HEADLINE}».\n"
+            "- summary как в шаблоне: продакт, который сам собирает и проверяет LLM-системы, путь от "
+            "discovery до работающей системы (агенты, ответы со ссылками на источник, evals, интеграции).\n"
+            "- Пункты внутри места работы в порядке шаблона: сначала discovery и внедрение у пользователей, "
+            "затем агенты, human-in-the-loop и интеграции, затем evals и выбор моделей, метрики последними.\n"
+            "- Навыки: 3 или 4 группы из шаблона (Forward deployed delivery, Applied AI, Evals, Integration "
+            "and ops, Analytics), самые важные для вакансии.\n"
+            "- В шаблоне GPT Scrambler и RLY идут одним местом, есть Mediagram: у тебя места работы только по "
+            "правилам состава, каждое отдельно. RLY в составе builder нет, пунктов про RLY не пиши; Mediagram "
+            "не берётся никогда.\n"
+            "- side_projects: оба личных проекта, если вакансия про AI-агенты, evals или RAG.\n"
+            "Шаблон — образец структуры и формулировок, а не источник фактов: места работы, должности и "
+            "пункты по правилам состава, каждое утверждение ссылается на номера фактов из файла опыта. "
+            "Названий, чисел и инструментов, которых нет в процитированных фактах, не бери, даже если "
+            "они есть в шаблоне. Язык резюме — из запроса, шаблон на английском.\n\n"
+            "<resume_template>\n" + self.fd_template + "\n</resume_template>"
         )
 
     async def _letter(
@@ -469,7 +561,7 @@ class PackageBuilder:
         self, ctx: _Context, resume: ResumeDraft, letter: LetterDraft, warnings: list[str]
     ) -> tuple[list[Violation], Usage | None]:
         """Проверка кодом и проверка смысла одним вызовом check_model на весь пакет."""
-        violations = check_resume(resume, ctx.req_map, self.fb, ctx.lang)
+        violations = check_resume(resume, ctx.req_map, self.fb, ctx.lang, allowed_headlines(self.fb, ctx.template))
         violations += check_letter(letter, ctx.req_map, self.fb, ctx.lang, ctx.company, ctx.role)
         claims = _semantic_claims(resume, letter)
         items = [
@@ -537,6 +629,7 @@ class PackageBuilder:
         if not v.detail:
             raise PackageError("у вакансии нет полного текста", code="no_detail")
         lang = vacancy_language(v.detail)
+        template = "fde" if is_forward_deployed(v) else None
         company = _company(v)
         vacancy = "<vacancy>\n" + vacancy_for_prompt(v.detail, v.feeds) + "\n</vacancy>"
         warnings: list[str] = []
@@ -547,9 +640,13 @@ class PackageBuilder:
             await step("map")
             req_map, u = await self._map(v, vacancy)
             usage.append(("package_map", u))
+        if template == "fde" and req_map.role_type != FD_ROLE_TYPE:
+            # Состав мест работы как в шаблоне FD, что бы ни решила карта.
+            log.info("пакет %s: шаблон fde, тип %s заменён на %s", v.slug, req_map.role_type, FD_ROLE_TYPE)
+            req_map = req_map.model_copy(update={"role_type": FD_ROLE_TYPE})
         ctx = _Context(
             lang=lang, company=company, role=_role(v), salutation=salutation(v.detail, company, lang),
-            vacancy=vacancy, req_map=req_map, feedback=feedback, previous=previous,
+            vacancy=vacancy, req_map=req_map, feedback=feedback, previous=previous, template=template,
         )
 
         await step("resume")
@@ -607,6 +704,7 @@ class PackageBuilder:
             warnings=warnings,
             cut_steps=cut_steps,
             job_employers=job_employers,
+            template=template,
         )
 
     def _apply(
@@ -658,7 +756,9 @@ class PackageBuilder:
             "summary": [c for i, c in enumerate(resume.summary) if f"summary[{i}]" not in gone],
             "jobs": jobs,
             "skills": [c for i, c in enumerate(resume.skills) if f"skills[{i}]" not in gone],
+            "side_projects": [c for i, c in enumerate(resume.side_projects) if f"side_projects[{i}]" not in gone],
         })
+        resume = _without_dashes(resume)
         for i, job in enumerate(resume.jobs):
             lo, hi = bullet_limits(i)
             if not lo <= len(job.bullets) <= hi:
@@ -700,3 +800,4 @@ class _Context:
     req_map: RequirementMap
     feedback: str | None
     previous: BuiltPackage | None
+    template: str | None = None

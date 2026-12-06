@@ -22,7 +22,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from jobagent.facts import FactBase
-from jobagent.package_models import Claim, Job, Lang, ResumeDraft, RoleType
+from jobagent.package_models import Claim, Job, Lang, ResumeDraft, RoleType, SideProject
 from jobagent.package_rules import (
     CUT_ORDER,
     EMPLOYER_NAMES,
@@ -30,6 +30,8 @@ from jobagent.package_rules import (
     MIN_SKILLS,
     MIN_SUMMARY,
     REQUIRED,
+    SIDE_PROJECT_LINKS,
+    SIDE_PROJECT_NAMES,
 )
 
 
@@ -119,8 +121,14 @@ FRAME_PAD = 6
 
 NAME: dict[Lang, str] = {"en": "Alexander Bachinin", "ru": "Александр Бачинин"}
 SECTIONS: dict[Lang, dict[str, str]] = {
-    "en": {"summary": "Summary", "experience": "Experience", "skills": "Skills", "education": "Education"},
-    "ru": {"summary": "О себе", "experience": "Опыт", "skills": "Навыки", "education": "Образование"},
+    "en": {
+        "summary": "Summary", "experience": "Experience", "skills": "Skills",
+        "side_projects": "Side projects", "education": "Education",
+    },
+    "ru": {
+        "summary": "О себе", "experience": "Опыт", "skills": "Навыки",
+        "side_projects": "Личные проекты", "education": "Образование",
+    },
 }
 EDUCATION: dict[Lang, str] = {
     "en": "RANEPA, Marketing; Translation and Translation Studies (2014)",
@@ -164,6 +172,16 @@ def _esc(text: str) -> str:
 def _inline(text: str) -> str:
     """Экранирование для Paragraph и **жирный** из Markdown."""
     return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", _esc(text))
+
+
+def _side_label(item: SideProject, lang: Lang, *, markdown: bool) -> str:
+    """Название проекта жирным и ссылка на код, если есть: «**Name** (GitHub):»."""
+    name = SIDE_PROJECT_NAMES[lang].get(item.project, item.project)
+    url = SIDE_PROJECT_LINKS.get(item.project)
+    if markdown:
+        return f"**{name}**" + (f" ([GitHub]({url}))" if url else "") + ":"
+    link = f' (<link href="{_esc(url)}" color="#1a73e8">GitHub</link>)' if url else ""
+    return f"<b>{_esc(name)}</b>{link}:"
 
 
 def _summary_text(draft: ResumeDraft) -> str:
@@ -223,6 +241,12 @@ def _flowables(draft: ResumeDraft, fb: FactBase, contacts: Contacts, lang: Lang)
         f.append(Spacer(1, 4))
     f += _section(titles["skills"])
     f += [Paragraph(_inline(c.text), s["body"]) for c in draft.skills]
+    if draft.side_projects:
+        f += _section(titles["side_projects"])
+        f += [
+            Paragraph(f"{_side_label(p, lang, markdown=False)} {_inline(p.text)}", s["bullet"], bulletText="•")
+            for p in draft.side_projects
+        ]
     f += _section(titles["education"])
     f.append(Paragraph(_esc(EDUCATION[lang]), s["body"]))
     return f
@@ -277,7 +301,11 @@ def _trim_long_steps(draft: ResumeDraft):
 
 
 # Шаги, которые убирают последний пункт раздела, пока пунктов больше минимума: шаг → (поле, минимум).
-_TAIL_CUTS: dict[str, tuple[str, int]] = {"trim_skills": ("skills", MIN_SKILLS), "trim_summary": ("summary", MIN_SUMMARY)}
+_TAIL_CUTS: dict[str, tuple[str, int]] = {
+    "trim_skills": ("skills", MIN_SKILLS),
+    "trim_summary": ("summary", MIN_SUMMARY),
+    "trim_side_projects": ("side_projects", 0),
+}
 
 
 def fit_one_page(
@@ -349,5 +377,8 @@ def to_markdown(draft: ResumeDraft, fb: FactBase, contacts: Contacts, lang: Lang
         lines += [f"- {b.text} {_ids(b)}".rstrip() for b in job.bullets]
     lines += ["", f"## {titles['skills']}"]
     lines += [f"- {c.text} {_ids(c)}".rstrip() for c in draft.skills]
+    if draft.side_projects:
+        lines += ["", f"## {titles['side_projects']}"]
+        lines += [f"- {_side_label(p, lang, markdown=True)} {p.text} {_ids(p)}".rstrip() for p in draft.side_projects]
     lines += ["", f"## {titles['education']}", EDUCATION[lang], ""]
     return "\n".join(lines)

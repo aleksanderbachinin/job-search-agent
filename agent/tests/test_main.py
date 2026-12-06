@@ -115,6 +115,24 @@ def test_fact_file_error_turns_packages_off(monkeypatch, tmp_path, caplog):
     assert TestClient(main.create_app(settings)).get("/healthz").json() == {"ok": True, "version": "unknown"}
 
 
+def test_missing_resume_template_turns_packages_off(monkeypatch, tmp_path, caplog):
+    # Нет шаблона FDE: выключаются только пакеты, сервис стартует.
+    from jobagent.db import Database
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    k = broken_knowledge(tmp_path)
+    good = (AGENT_DIR.parent / "experience" / "Bachinin_Alexander_Experience.md").read_text(encoding="utf-8")
+    (k / "experience" / "Bachinin_Alexander_Experience.md").write_text(good, encoding="utf-8")
+    assert not (k / "resume_templates").exists()
+    settings = replace(
+        SETTINGS, knowledge_dir=k, candidate_email="a@example.com",
+        candidate_linkedin="https://www.linkedin.com/in/example/", packages_dir=tmp_path / "packages",
+    )
+    with caplog.at_level(logging.WARNING, logger="jobagent"):
+        assert main.make_package_runner(settings, None, Database(tmp_path / "t.sqlite3")) is None
+    assert "FileNotFoundError" in caplog.text
+
+
 def test_known_companies_file_is_valid():
     items = main.load_known_companies()
     assert len(items) > 10

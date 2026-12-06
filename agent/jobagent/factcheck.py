@@ -18,6 +18,8 @@ from jobagent.package_rules import (
     FORBIDDEN,
     NEVER,
     REQUIRED,
+    SIDE_PROJECTS,
+    SKILL_EMPLOYERS,
     allowed_fact_employers,
     bullet_limits,
 )
@@ -26,11 +28,8 @@ from jobagent.textchecks import detect_language, find_dashes, find_stop_phrases,
 ViolationCode = Literal[
     "unknown_fact", "wrong_employer", "no_facts", "number", "term", "unknown_term", "forbidden",
     "gap", "composition", "bullets", "headline", "title", "dash", "length", "stop_phrase",
-    "language", "language_doc", "semantic",
+    "language", "language_doc", "semantic", "side_project",
 ]
-
-# Пункт навыков ссылается только на разделы «Навыки и инструменты» и «Профиль».
-SKILL_EMPLOYERS: frozenset[str] = frozenset({"SKILL", "PROF"})
 
 MAX_LETTER_WORDS = 300
 
@@ -206,13 +205,24 @@ def _is_subsequence(items: list[str], order: tuple[str, ...]) -> bool:
     return all(code in it for code in items)
 
 
-def check_resume(draft: ResumeDraft, req_map: RequirementMap, fb: FactBase, lang: Lang) -> list[Violation]:
+def check_resume(
+    draft: ResumeDraft,
+    req_map: RequirementMap,
+    fb: FactBase,
+    lang: Lang,
+    headlines: tuple[str, ...] | None = None,
+) -> list[Violation]:
+    """headlines — разрешённые заголовки; None — позиционирования из файла опыта."""
     role_type = req_map.role_type
     composition = COMPOSITION[role_type]
     out: list[Violation] = []
 
     codes = [job.employer for job in draft.jobs]
-    extra = [c for c in codes if c not in composition]
+    # Личный проект как место работы — отдельной строкой: его место в side_projects.
+    side = [c for c in codes if c in SIDE_PROJECTS]
+    if side:
+        out.append(Violation("resume", "composition", "личный проект в опыте: " + ", ".join(side)))
+    extra = [c for c in codes if c not in composition and c not in SIDE_PROJECTS]
     if extra:
         out.append(Violation("resume", "composition", "лишние: " + ", ".join(extra)))
     missing = sorted(REQUIRED[role_type] - set(codes))
@@ -222,7 +232,7 @@ def check_resume(draft: ResumeDraft, req_map: RequirementMap, fb: FactBase, lang
     if len(set(known)) != len(known) or not _is_subsequence(known, composition):
         out.append(Violation("resume", "composition", "порядок: " + ", ".join(codes)))
 
-    if draft.headline not in fb.headlines:
+    if draft.headline not in (fb.headlines if headlines is None else headlines):
         out.append(Violation("headline", "headline", draft.headline))
 
     for i, claim in enumerate(draft.summary):
@@ -247,8 +257,22 @@ def check_resume(draft: ResumeDraft, req_map: RequirementMap, fb: FactBase, lang
     for i, claim in enumerate(draft.skills):
         out += check_claim(claim, f"skills[{i}]", SKILL_EMPLOYERS, fb, req_map)
 
+    # Side projects: по одному пункту на проект, только факты этого проекта.
+    seen: set[str] = set()
+    for i, item in enumerate(draft.side_projects):
+        path = f"side_projects[{i}]"
+        if item.project in seen:
+            out.append(Violation(path, "side_project", f"повтор {item.project}"))
+        seen.add(item.project)
+        out += check_claim(item, path, frozenset({item.project}), fb, req_map)
+        out += _language(item.text, path, lang, fb)
+
     # Язык всего резюме: короткий пункт может ошибиться, весь текст — нет.
-    text = "\n".join([c.text for c in draft.summary] + [b.text for job in draft.jobs for b in job.bullets])
+    text = "\n".join(
+        [c.text for c in draft.summary]
+        + [b.text for job in draft.jobs for b in job.bullets]
+        + [c.text for c in draft.side_projects]
+    )
     out += _language(text, "resume", lang, fb, "language_doc")
     return out
 

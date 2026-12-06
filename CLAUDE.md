@@ -100,6 +100,7 @@ AI-агент, который круглосуточно работает в о�
 | [cover_letter_guide.md](cover_letter_guide.md) | Правила сопроводительных и чек-лист |
 | [experience/](experience/) | `Bachinin_Alexander_Experience.md`: весь опыт одним файлом. Sonnet читает его первым, затем другие `.md` из этой папки, если появятся |
 | [applied_examples.md](applied_examples.md) | Вакансии, на которые Александр откликался. Образцы для оценки, дополняются по мере присылки |
+| [resume_templates/FDE_EN.md](resume_templates/FDE_EN.md) | Шаблон резюме для вакансий Forward Deployed: копия `../Bachinin_Alexander_Resume_FDE_EN.md` без контактов и образования. Меняется ручное резюме — обнови копию |
 
 Это копии файлов из общей папки `job-search`. Правки делаются здесь: агент читает именно эти копии.
 

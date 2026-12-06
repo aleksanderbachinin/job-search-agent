@@ -264,3 +264,45 @@ def test_long_summary_and_skills_are_trimmed_after_employers(fb):
     assert "trim_skills" in steps and all(s in ("trim_skills", "trim_summary") for s in steps)
     assert len(fitted.skills) >= 3 and len(fitted.summary) >= 2
     assert [len(j.bullets) for j in fitted.jobs] == [3, 3, 3, 1, 2]
+
+
+def _with_side_projects(d: ResumeDraft) -> ResumeDraft:
+    from jobagent.package_models import SideProject
+    return d.model_copy(update={"side_projects": [
+        SideProject(text="Four-stage vacancy filter, from rules without an LLM to Claude Sonnet scoring.",
+                    facts=["JOBAG-2"], project="JOBAG"),
+        SideProject(text="Retrieval eval on 113 queries: recall@5 0.75 vs 0.42 for vectors alone.",
+                    facts=["PALM-3"], project="PALM"),
+    ]})
+
+
+def test_side_projects_after_skills_with_names_and_link(fb):
+    md = to_markdown(_with_side_projects(SHORT_DRAFT), fb, CONTACTS, "en")
+    assert md.index("## Skills") < md.index("## Side projects") < md.index("## Education")
+    assert "- **AI job-matching agent**: Four-stage" in md
+    assert "**RAG and evals for a palm-reading app (pre-launch)** ([GitHub](https://github.com/aleksanderbachinin/palmist-rag-harness)):" in md
+    assert "<!-- PALM-3 -->" in md
+    # Личный проект не место работы: ни заголовка опыта, ни должности.
+    experience = md[md.index("## Experience"):md.index("## Skills")]
+    assert "JOBAG" not in experience and "Builder ·" not in experience
+    pdf, pages = render_pdf(_with_side_projects(SHORT_DRAFT), fb, CONTACTS, "en")
+    assert pages == 1 and b"palmist-rag-harness" in pdf
+    ru = to_markdown(_with_side_projects(SHORT_DRAFT_RU), fb, CONTACTS_RU, "ru")
+    assert "## Личные проекты" in ru and "**AI-агент для поиска работы**" in ru
+
+
+def test_no_side_projects_no_section(fb):
+    assert "Side projects" not in to_markdown(SHORT_DRAFT, fb, CONTACTS, "en")
+
+
+def test_side_projects_are_cut_last(fb):
+    long_side = _with_side_projects(SHORT_DRAFT)
+    long_side = long_side.model_copy(update={"side_projects": [
+        p.model_copy(update={"text": p.text * 12}) for p in long_side.side_projects
+    ]})
+    fitted, pdf, steps = fit_one_page(long_side, fb, CONTACTS, "en", "product")
+    assert pdf_pages(pdf) == 1
+    assert steps[-1] == "trim_side_projects"
+    # До Side projects срезано всё, что разрешено резать раньше них.
+    assert len(fitted.side_projects) < 2
+    assert "trim_skills" in steps or len(fitted.skills) <= 3

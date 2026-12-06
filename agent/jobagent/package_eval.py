@@ -28,7 +28,7 @@ from . import evals
 from .config import AGENT_DIR
 from .db import Vacancy
 from .factcheck import check_letter, check_resume
-from .package import ON_VIOLATION, BuiltPackage, PackageBuilder, _company, _role
+from .package import ON_VIOLATION, BuiltPackage, PackageBuilder, _company, _role, allowed_headlines
 from .pdf import PackageError
 from .pricing import usage_cost
 from .scoring import Usage
@@ -74,7 +74,9 @@ def pdf_pages(pdf: bytes) -> int:
 
 def recheck_violations(v: Vacancy, built: BuiltPackage, builder: PackageBuilder) -> int:
     """Контроль: утверждения итогового пакета, которые та же проверка кодом по-прежнему удалила бы."""
-    violations = check_resume(built.resume, built.req_map, builder.fb, built.lang)
+    violations = check_resume(
+        built.resume, built.req_map, builder.fb, built.lang, allowed_headlines(builder.fb, built.template)
+    )
     violations += check_letter(built.letter, built.req_map, builder.fb, built.lang, _company(v), _role(v))
     return len({x.path for x in violations if ON_VIOLATION[x.code] == "remove"})
 

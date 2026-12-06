@@ -1,0 +1,73 @@
+{
+ "vacancy_id": 1443135,
+ "id": 1443135,
+ "title": "Principal Forward Deployed Product Manager (AI)",
+ "slug": "1443135-principal-forward-deployed-product-manager-ai",
+ "url": "https://hirify.me/jobs/1443135-principal-forward-deployed-product-manager-ai?utm_source=agent-api",
+ "company": "Atlassian",
+ "company_masked": false,
+ "remote_type": "global",
+ "work_format": [
+  "remote"
+ ],
+ "work_type": "fulltime",
+ "employee_type": [
+  "employment"
+ ],
+ "english_level": "b2",
+ "vacancy_language": "en",
+ "verified": false,
+ "can_apply_directly": false,
+ "created_at": "2026-11-19T14:19:12.000000Z",
+ "updated_at": "2026-11-19T14:19:19.000000Z",
+ "salary": {
+  "currency": "USD",
+  "min": 204300,
+  "max": 266725,
+  "salary_in_usd": 19626
+ },
+ "specializations": [
+  {
+   "code": "product_management",
+   "name": "Product менеджмент",
+   "name_en": "Product Management"
+  }
+ ],
+ "grades": [
+  "senior"
+ ],
+ "skills": [
+  "ai",
+  "product strategy",
+  "technical product management",
+  "business analytics",
+  "enterprise architecture",
+  "systems thinking",
+  "agentic ai",
+  "workflow transformation",
+  "forward deployed delivery",
+  "technical management consulting"
+ ],
+ "regions": [
+  {
+   "code": "united_states",
+   "name": "США",
+   "name_en": "United States"
+  }
+ ],
+ "cities": [
+  "seattle",
+  "san_francisco"
+ ],
+ "macroregion": "usa",
+ "description": "Location: Remote; Atlassian can hire in any country where it has a legal entity. Listed locations: Seattle and San Francisco, United States.\n\nBase salary: $204,300–$266,725 in Zone A; $183,870–$240,053 in Zone B; $169,569–$221,382 in Zone C. Additional benefits, bonuses, commissions, and equity may apply.\n\nCompany\n\nAtlassian develops collaboration and work-management software, including Jira, Confluence, Rovo, and the Atlassian platform, helping teams improve how they work.\n\nWhat you will do\n\n- Lead enterprise AI transformation from executive discovery through production deployment, adoption, and measurable business impact.\n\n- Assess data architecture, MCP and tool availability, organizational readiness, and blockers across human and automated handoffs.\n\n- Prioritize AI use cases by business value and technical feasibility, then define sequencing and delivery plans.\n\n- Design agents, orchestration, evaluation datasets, and reliable AI systems in partnership with Forward Deployed Engineers.\n\n- Establish baselines and track cycle time, throughput, quality, cost per outcome, and platform consumption.\n\n- Codify customer outcomes into playbooks, scorecards, workshops, reference architectures, and product feedback for Atlassian engineering teams.\n\nRequirements\n\n- 5+ years of experience spanning Technical Product Management, Forward-Deployed Delivery, and/or top-tier Technical Management Consulting.\n\n- Deep fluency in how agentic AI is architected, secured, and deployed in the enterprise, with the ability to drive technical design decisions alongside customer engineering leaders.\n\n- Demonstrated success redesigning workflows for agent-first or AI-enabled teams and driving adoption through changes in roles, behaviors, and culture.\n\n- Proven ability to influence and partner with senior executives while maintaining technical credibility with senior engineers and architects.\n\n- Exceptional systems thinking and codification skills, including turning bespoke client solutions into scalable frameworks, playbooks, and train-the-trainer programs.\n\n- Strong product and analytical judgment, including defining business cases, tracking outcome metrics, and connecting customer value to commercial consumption.\n\nNice to have\n\n- Familiarity with the Atlassian product ecosystem, including Jira, Confluence, Rovo, and the Atlassian platform.\n\n- Background in enterprise software development, developer productivity engineering, or enterprise service management.\n\n- Experience in high-growth startups, field product teams at cloud hyperscalers, or specialized AI transformation consultancies.\n\nCulture & Benefits\n\n- Flexible remote, office, or combined work arrangements.\n\n- Health and wellbeing resources, paid volunteer days, and additional benefits.\n\n- Support for family, personal goals, and local community engagement.\n\n- Equitable and competitive compensation practices, with potential bonuses, commissions, and equity.\n\n- Workplace accommodations and adjustments are available throughout the recruitment process.",
+ "description_format": "text",
+ "application_instructions": null,
+ "hidden": false,
+ "hidden_reason": null,
+ "has_applied": false,
+ "application_id": null,
+ "in_tracker": false,
+ "tracker_id": null,
+ "contact": null
+}

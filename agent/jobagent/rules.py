@@ -61,9 +61,14 @@ FD_ENGINEERING = re.compile(
 )
 
 
+def fd_title(title: str) -> bool:
+    """Название роли Forward Deployed или внедрения AI, не инженерной."""
+    return bool(FD_KEEP.search(title) and not FD_ENGINEERING.search(title))
+
+
 def keeps_title(title: str) -> bool:
     """Есть ли в названии слова целевых ролей: тогда стоп-слова его не отсеивают."""
-    return bool(KEEP.search(title)) or bool(FD_KEEP.search(title) and not FD_ENGINEERING.search(title))
+    return bool(KEEP.search(title)) or fd_title(title)
 
 # Роли не по профилю. Срабатывают, только если в названии нет слов из KEEP.
 STOP = re.compile(

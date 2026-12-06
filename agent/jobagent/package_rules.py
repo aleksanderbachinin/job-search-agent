@@ -1,8 +1,9 @@
 """Правила состава пакета отклика: места работы, лимиты, запрещённые формулировки, стоп-фразы."""
 
 import re
+from typing import get_args
 
-from jobagent.package_models import Lang, RoleType
+from jobagent.package_models import Lang, RoleType, SideProjectCode
 
 # Места работы в порядке показа (коды из файла опыта).
 COMPOSITION: dict[RoleType, tuple[str, ...]] = {
@@ -19,6 +20,28 @@ REQUIRED: dict[RoleType, frozenset[str]] = {
 
 # Эти места работы не берутся никогда: Clowe, Mediagram, Mir Mining.
 NEVER: frozenset[str] = frozenset({"CLOWE", "MDG", "MIR"})
+
+# Личные проекты (решение Александра 2026-12-06): не место работы и без должности. В jobs не идут
+# никогда, только в раздел Side projects в конце резюме, по одному пункту на проект.
+SIDE_PROJECTS: tuple[str, ...] = get_args(SideProjectCode)
+
+# Название проекта в разделе Side projects (подставляет код) и ссылка на открытый код, если есть.
+SIDE_PROJECT_NAMES: dict[Lang, dict[str, str]] = {
+    "en": {"JOBAG": "AI job-matching agent", "PALM": "RAG and evals for a palm-reading app (pre-launch)"},
+    "ru": {"JOBAG": "AI-агент для поиска работы", "PALM": "RAG и evals для приложения по фото ладони (до запуска)"},
+}
+SIDE_PROJECT_LINKS: dict[str, str] = {"PALM": "https://github.com/aleksanderbachinin/palmist-rag-harness"}
+
+# Пункт навыков ссылается на разделы «Навыки и инструменты» и «Профиль», а также на факты
+# личных проектов: RAG, evals и интеграции подтверждены только там.
+SKILL_EMPLOYERS: frozenset[str] = frozenset({"SKILL", "PROF", *SIDE_PROJECTS})
+
+# Вакансии семейства forward_deployed (Forward Deployed, внедрение AI у клиентов) собираются по
+# ручному резюме FDE: заголовок, summary, порядок пунктов, навыки и Side projects как там.
+# Шаблон — копия ../Bachinin_Alexander_Resume_FDE_EN.md без контактов; факты он не добавляет.
+FD_HEADLINE = "Forward Deployed Product Manager | AI Agents, Evals & RAG"
+FD_TEMPLATE = "resume_templates/FDE_EN.md"
+FD_ROLE_TYPE: RoleType = "builder"  # тот же состав, что в шаблоне: i-free первым, AEZAKMI обязателен
 
 # Пункт места работы может ссылаться на факты вложенного места (под i-free идёт CoinKeeper),
 # но только в резюме типа growth.
@@ -57,9 +80,11 @@ def bullet_limits(position: int) -> tuple[int, int]:
 # пропускается. Места из REQUIRED не убираются никогда. drop:AIC и drop:VERDA срабатывают
 # только в growth: в других типах этих мест нет (решение Александра 2026-10-28).
 # trim_skills и trim_summary — запас на случай, когда мест работы резать уже нечего: по одному
-# последнему пункту навыков, затем фразе summary, пока их больше минимума.
+# последнему пункту навыков, затем фразе summary, пока их больше минимума. trim_side_projects —
+# последний шаг: убирает последние пункты Side projects, вплоть до всего раздела.
 CUT_ORDER: tuple[str, ...] = (
     "trim:SKK", "trim:STR", "trim_long", "drop:AIC", "drop:VERDA", "drop:SKK", "trim_skills", "trim_summary",
+    "trim_side_projects",
 )
 MIN_SKILLS = 3
 MIN_SUMMARY = 2

@@ -112,6 +112,7 @@ class PackageStore:
                 "cut_steps": built.cut_steps,
                 "removed": [asdict(v) for v in built.removed],
                 "job_employers": built.job_employers,
+                "template": built.template,
                 "warnings": built.warnings,
                 "letter": built.letter.model_dump(),
             },
@@ -153,4 +154,5 @@ class PackageStore:
             warnings=check["warnings"],
             cut_steps=check["cut_steps"],
             job_employers=check.get("job_employers", []),
+            template=check.get("template"),
         )

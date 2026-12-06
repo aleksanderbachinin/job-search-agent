@@ -2,10 +2,12 @@
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 RoleType = Literal["builder", "growth", "product"]
 Lang = Literal["en", "ru"]
+# Личные проекты из файла опыта: не места работы, в резюме только в разделе Side projects.
+SideProjectCode = Literal["JOBAG", "PALM"]
 
 
 class Requirement(BaseModel):
@@ -35,11 +37,20 @@ class Job(BaseModel):
     bullets: list[Claim]
 
 
+class SideProject(Claim):
+    """Пункт раздела Side projects: один на личный проект, ссылается только на его факты.
+    Название проекта и ссылку на код подставляет код, в text их нет."""
+
+    project: SideProjectCode
+
+
 class ResumeDraft(BaseModel):
     headline: str
     summary: list[Claim]
     jobs: list[Job]
     skills: list[Claim]
+    # По умолчанию пусто: пакеты, сохранённые до появления раздела, читаются без него.
+    side_projects: list[SideProject] = Field(default_factory=list)
 
 
 class LetterSentence(Claim):

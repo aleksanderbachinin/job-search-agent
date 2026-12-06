@@ -82,7 +82,7 @@ def test_titles_for_all_employers():
 def test_employer_codes_and_break_section():
     fb = parse_facts(EXPERIENCE)
     assert set(fb.employers) == {
-        "VIBE", "CK", "RLY", "JOBAG", "VERDA", "GPTS", "AIC", "CLOWE", "MPS", "SKK", "STR", "AEZ", "MDG", "MIR",
+        "VIBE", "CK", "RLY", "JOBAG", "PALM", "VERDA", "GPTS", "AIC", "CLOWE", "MPS", "SKK", "STR", "AEZ", "MDG", "MIR",
     }
     # «Перерыв» и «Не засчитывать» номеров не получают.
     assert not any("Перерыв" in e.heading for e in fb.employers.values())

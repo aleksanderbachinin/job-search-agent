@@ -83,7 +83,8 @@ def make_package_builder(settings: Settings, client: anthropic.AsyncAnthropic | 
 def make_package_runner(settings: Settings, bot: Bot | None, db: Database) -> PackageRunner | None:
     """Сборка пакетов по кнопке в боте; None — кнопки нет.
 
-    Ошибка разметки файла опыта выключает только пакеты: отбор вакансий работает дальше.
+    Ошибка разметки файла опыта или нет файла шаблона резюме выключает только пакеты: отбор
+    вакансий работает дальше.
     В журнал идёт только класс ошибки, в её тексте цитата из файла опыта. Команды `cli package`
     её не ловят: в консоли нужен полный текст, чтобы найти место в файле.
     """
@@ -91,6 +92,9 @@ def make_package_runner(settings: Settings, bot: Bot | None, db: Database) -> Pa
         builder = make_package_builder(settings)
     except FactFileError as err:
         log.warning("Пакеты отклика выключены: ошибка разметки файла опыта (%s)", type(err).__name__)
+        return None
+    except OSError as err:
+        log.warning("Пакеты отклика выключены: не прочитан файл знаний (%s)", type(err).__name__)
         return None
     if builder is None:
         return None

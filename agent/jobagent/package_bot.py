@@ -158,7 +158,9 @@ def split_text(text: str, limit: int = TEXT_LIMIT) -> list[str]:
 
 # Коды, у которых detail говорит, что именно не так: число, название, шаблон, причина.
 _DETAIL_CODES = frozenset({"number", "term", "unknown_term", "forbidden", "semantic"})
-_PATH = re.compile(r"(?P<part>jobs|summary|skills|letter)\[(?P<i>\d+)\](?:\.bullets\[(?P<j>\d+)\])?$")
+_PATH = re.compile(
+    r"(?P<part>jobs|summary|skills|side_projects|letter)\[(?P<i>\d+)\](?:\.bullets\[(?P<j>\d+)\])?$"
+)
 _LETTER_PARTS = {"letter.subject": "письмо, тема", "letter.closing": "письмо, финал", "letter": "письмо"}
 
 
@@ -174,6 +176,8 @@ def _where(path: str, built: BuiltPackage) -> str:
         return f"summary, фраза {i + 1}"
     if m["part"] == "skills":
         return f"навыки, пункт {i + 1}"
+    if m["part"] == "side_projects":
+        return f"Side projects, пункт {i + 1}"
     if m["part"] == "letter":
         return f"письмо, предложение {i + 1}"
     # Пути jobs[i] — по черновику до удалений; у пакета, сохранённого раньше, — по итоговому резюме.

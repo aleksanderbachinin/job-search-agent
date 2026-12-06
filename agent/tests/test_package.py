@@ -39,6 +39,7 @@ def fb_dir(tmp_path):
     (tmp_path / "experience").mkdir()
     shutil.copy(EXPERIENCE, tmp_path / "experience" / EXPERIENCE.name)
     shutil.copy(KNOWLEDGE_DIR / "cover_letter_guide.md", tmp_path / "cover_letter_guide.md")
+    shutil.copytree(KNOWLEDGE_DIR / "resume_templates", tmp_path / "resume_templates")
     return tmp_path
 
 
@@ -883,3 +884,103 @@ async def test_build_reports_progress_steps(fb_dir):
     ])
     await builder(client, fb_dir).build(vacancy(), progress=progress)
     assert steps == ["map", "resume", "letter", "check", "retry", "pdf"]
+
+
+# ---------- личные проекты и шаблон Forward Deployed ----------
+
+SIDE = [
+    {**claim("Retrieval eval on 113 queries: recall@5 0.75 vs 0.42 for vectors alone.", "PALM-3"), "project": "PALM"},
+    {**claim("Vacancies pass a 4-stage filter, from rules without an LLM to Claude Sonnet scoring.", "JOBAG-2"),
+     "project": "JOBAG"},
+]
+
+
+def fd_vacancy(title: str = "Forward Deployed Product Manager", feeds=None) -> Vacancy:
+    v = vacancy(title=title)
+    return Vacancy(v.slug, v.vacancy_id, title, v.company, feeds or [], v.card, v.detail, v.assessment, 4,
+                   "shown", None, None, "webhook", 0, 1, None)
+
+
+def test_is_forward_deployed_by_title_or_feed():
+    assert package.is_forward_deployed(fd_vacancy())
+    assert package.is_forward_deployed(fd_vacancy("AI Implementation Manager"))
+    assert package.is_forward_deployed(fd_vacancy("Product Manager", feeds=[{"id": 1, "name": "Forward Deployed PM"}]))
+    assert not package.is_forward_deployed(fd_vacancy("Backend Engineer (Forward Deployment)"))
+    assert not package.is_forward_deployed(vacancy())
+
+
+async def test_fd_vacancy_uses_template_headline_and_builder_composition(fb_dir):
+    captured: list = []
+    product_map = {**MAP, "role_type": "product"}
+    draft = {**resume(), "side_projects": SIDE}
+    client = queue_client(captured, [
+        (product_map, MAP_MODEL), (draft, GEN_MODEL), (letter(), GEN_MODEL), (CHECK_OK, CHECK_MODEL),
+    ])
+    pkg, _ = await builder(client, fb_dir).build(fd_vacancy())
+    calls = bodies(captured)
+    assert [kind(b) for b in calls] == ["map", "resume", "letter", "check"]
+    prompt = user_text(calls[1])
+    assert "<resume_template>" in prompt and "Forward deployed delivery" in prompt
+    assert "wa.me" not in prompt  # контактов в шаблоне нет
+    assert "Тип вакансии: builder" in prompt
+    assert pkg.template == "fde" and pkg.role_type == "builder"
+    assert pkg.resume.headline == "Forward Deployed Product Manager | AI Agents, Evals & RAG"
+    assert [p.project for p in pkg.resume.side_projects] == ["PALM", "JOBAG"]
+    assert pkg.removed == [] and pkg.warnings == []
+    assert not {"JOBAG", "PALM"} & {j.employer for j in pkg.resume.jobs}
+    # Side projects уходят и на проверку смысла.
+    assert any(c["text"].startswith("Retrieval eval") for c in sent_claims(calls[3]))
+
+
+async def test_regular_vacancy_has_no_template(fb_dir):
+    pkg, _, captured = await build_happy(fb_dir)
+    assert "<resume_template>" not in user_text(bodies(captured)[1])
+    assert pkg.template is None and pkg.resume.headline == "AI PM / AI Product Builder"
+    rules_block = bodies(captured)[1]["system"][0]["text"]
+    assert "Личные проекты JOBAG, PALM — не места работы" in rules_block
+
+
+async def test_side_project_rejected_by_semantic_check_is_removed(fb_dir):
+    captured: list = []
+    draft = {**resume(), "side_projects": SIDE}
+    client = queue_client(captured, [
+        (MAP, MAP_MODEL), (draft, GEN_MODEL), (letter(), GEN_MODEL), (check_rejects("Retrieval eval"), CHECK_MODEL),
+        (draft, GEN_MODEL), (check_rejects("Retrieval eval"), CHECK_MODEL),
+    ])
+    pkg, _ = await builder(client, fb_dir).build(vacancy())
+    assert [p.project for p in pkg.resume.side_projects] == ["JOBAG"]
+    assert [(x.path, x.code) for x in pkg.removed] == [("side_projects[0]", "semantic")]
+
+
+async def test_side_project_as_job_fails_after_retry(fb_dir):
+    captured: list = []
+    with_jobag = resume()
+    with_jobag["jobs"].insert(1, {"employer": "JOBAG", "title": "Builder",
+                                  "bullets": [claim("Built a vacancy filter.", "JOBAG-2")] * 3})
+    client = queue_client(captured, [
+        (MAP, MAP_MODEL), (with_jobag, GEN_MODEL), (letter(), GEN_MODEL), (CHECK_OK, CHECK_MODEL),
+        (with_jobag, GEN_MODEL), (CHECK_OK, CHECK_MODEL),
+    ])
+    with pytest.raises(PackageError) as err:
+        await builder(client, fb_dir).build(vacancy())
+    assert err.value.code == "composition"
+    retry_prompt = user_text(bodies(captured)[4])
+    assert "личный проект в опыте: JOBAG" in retry_prompt
+
+
+async def test_dashes_in_resume_are_replaced(fb_dir):
+    captured: list = []
+    side = [{**claim("Vacancies get Claude Sonnet scoring 1–5 against a fact base — veto in code.", "JOBAG-2"),
+             "project": "JOBAG"}]
+    client = queue_client(captured, [
+        (MAP, MAP_MODEL), ({**resume(), "side_projects": side}, GEN_MODEL), (letter(), GEN_MODEL), (CHECK_OK, CHECK_MODEL),
+    ])
+    pkg, _ = await builder(client, fb_dir).build(vacancy())
+    text = pkg.resume.side_projects[0].text
+    assert "–" not in text and "—" not in text and "1-5" in text
+
+
+def test_fd_feed_does_not_catch_engineering_titles():
+    feeds = [{"id": 1, "name": "Forward Deployed PM"}]
+    assert not package.is_forward_deployed(fd_vacancy("Senior Backend Engineer", feeds=feeds))
+    assert package.is_forward_deployed(fd_vacancy("Product Manager", feeds=feeds))

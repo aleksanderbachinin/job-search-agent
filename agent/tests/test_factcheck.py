@@ -117,6 +117,7 @@ def test_bullet_limits_boundaries():
 def test_cut_order():
     assert CUT_ORDER == (
         "trim:SKK", "trim:STR", "trim_long", "drop:AIC", "drop:VERDA", "drop:SKK", "trim_skills", "trim_summary",
+        "trim_side_projects",
     )
 
 
@@ -587,3 +588,67 @@ def test_usa_still_needs_its_fact(fb, req_map):
     v = check_claim(Claim(text="Launched a new analytics tool in the USA that reached 1,000+ MAU.", facts=["MPS-1"]),
                     "b", frozenset({"MPS"}), fb, req_map)
     assert [(x.code, x.detail) for x in v] == [("term", "usa")]
+
+
+# ---------- личные проекты и Side projects ----------
+
+def _side(text: str, project: str, *facts: str):
+    from jobagent.package_models import SideProject
+    return SideProject(text=text, facts=list(facts), project=project)
+
+
+def test_side_projects_are_not_employers_and_have_no_title(fb):
+    from jobagent.package_rules import SIDE_PROJECTS
+    assert set(SIDE_PROJECTS) == {"JOBAG", "PALM"}
+    assert not set(SIDE_PROJECTS) & {c for comp in COMPOSITION.values() for c in comp}
+    # Должности «Builder» у личных проектов больше нет: заголовком места работы им не стать.
+    assert fb.employers["JOBAG"].titles == () and fb.employers["PALM"].titles == ()
+
+
+@pytest.mark.parametrize("code", ["JOBAG", "PALM"])
+def test_side_project_in_jobs_is_composition_violation(fb, req_map, code):
+    jobs = VALID_BUILDER[:3] + [(code, "Builder", 1)] + VALID_BUILDER[3:]
+    v = check_resume(_resume(fb, jobs), req_map, fb, "en")
+    assert Violation("resume", "composition", f"личный проект в опыте: {code}") in v
+    assert not [x for x in v if x.code == "composition" and x.detail.startswith("лишние")]
+
+
+def test_side_projects_section_checks(fb, req_map):
+    good = _resume(fb, VALID_BUILDER).model_copy(update={"side_projects": [
+        _side("Retrieval eval on 113 queries: recall@5 0.75 vs 0.42 for vectors alone.", "PALM", "PALM-3"),
+        _side("Four-stage vacancy filter, from rules without an LLM to Claude Sonnet scoring.", "JOBAG", "JOBAG-2"),
+    ]})
+    v = [x for x in check_resume(good, req_map, fb, "en") if x.path.startswith("side_projects")]
+    assert v == []
+    bad = good.model_copy(update={"side_projects": [
+        _side("Hybrid search with a reranker.", "PALM", "PALM-2"),
+        _side("Retrieval eval on 113 queries.", "PALM", "PALM-3"),  # второй пункт того же проекта
+        _side("Four-stage vacancy filter.", "JOBAG", "PALM-2"),  # факт чужого проекта
+        _side("Grew MRR to $18K.", "JOBAG", "AEZ-1"),  # факт места работы
+    ]})
+    v = check_resume(bad, req_map, fb, "en")
+    assert Violation("side_projects[1]", "side_project", "повтор PALM") in v
+    assert any(x.path == "side_projects[2]" and x.code == "wrong_employer" for x in v)
+    assert any(x.path == "side_projects[3]" and x.code == "wrong_employer" for x in v)
+
+
+def test_job_bullet_cannot_cite_side_project_facts(fb, req_map):
+    draft = _resume(fb, VALID_BUILDER)
+    draft.jobs[0].bullets[0] = Claim(text="Ran retrieval evals", facts=["PALM-3"])
+    v = check_resume(draft, req_map, fb, "en")
+    assert any(x.path == "jobs[0].bullets[0]" and x.code == "wrong_employer" for x in v)
+
+
+def test_skills_may_cite_side_project_facts(fb, req_map):
+    skills = [Claim(text="Evals: retrieval evals, recall@k, LLM judge", facts=["PALM-3", "PALM-4"])]
+    v = check_resume(_resume(fb, VALID_BUILDER, skills=skills), req_map, fb, "en")
+    assert not [x for x in v if x.path == "skills[0]" and x.code == "wrong_employer"]
+
+
+def test_fd_headline_allowed_only_when_passed(fb, req_map):
+    from jobagent.package_rules import FD_HEADLINE
+    draft = _resume(fb, VALID_BUILDER, headline=FD_HEADLINE)
+    assert "headline" in codes(check_resume(draft, req_map, fb, "en"))
+    assert "headline" not in codes(check_resume(draft, req_map, fb, "en", (FD_HEADLINE,)))
+    usual = _resume(fb, VALID_BUILDER)
+    assert "headline" in codes(check_resume(usual, req_map, fb, "en", (FD_HEADLINE,)))

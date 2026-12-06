@@ -195,3 +195,34 @@ async def test_set_package_rejects_unknown_field(db, store):
 async def test_slug_cannot_escape_root(store):
     with pytest.raises(ValueError):
         await store.start("../evil")
+
+
+async def test_side_projects_and_template_roundtrip(store):
+    from dataclasses import replace
+
+    from jobagent.package_models import SideProject
+
+    original = built()
+    original = replace(
+        original,
+        template="fde",
+        resume=original.resume.model_copy(update={"side_projects": [
+            SideProject(text="Retrieval eval on 113 queries.", facts=["PALM-3"], project="PALM"),
+        ]}),
+    )
+    v = await store.start(SLUG)
+    path = await store.save(SLUG, v, original, None)
+    assert "## Side projects" in (path / "resume.md").read_text(encoding="utf-8")
+    assert await store.load(SLUG, v) == original
+
+
+async def test_package_saved_before_side_projects_still_loads(store):
+    v = await store.start(SLUG)
+    path = await store.save(SLUG, v, built(), None)
+    import json
+    for name, key in (("resume.json", "side_projects"), ("check.json", "template")):
+        data = json.loads((path / name).read_text(encoding="utf-8"))
+        del data[key]
+        (path / name).write_text(json.dumps(data), encoding="utf-8")
+    loaded = await store.load(SLUG, v)
+    assert loaded.resume.side_projects == [] and loaded.template is None
