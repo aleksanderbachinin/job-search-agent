@@ -243,6 +243,22 @@ def render_packages(counts: dict[str, int], package_usage: list[dict[str, Any]])
     return line
 
 
+# Ступени отсева для /stats и сторожа потока.
+STAGE_NAMES = {
+    "already": "уже откликался",
+    "rules": "правила",
+    "triage": "быстрая модель по карточке",
+    "stale": "старые",
+    "prefilter": "быстрая модель по тексту",
+    "company": "компания пропущена раньше",
+    "score": "оценка ниже порога",
+    "foreign": "иностранная команда",
+    "gone": "удалена с Hirify",
+    "duplicate": "дубль из другого источника",
+    **{code: f"стоп-фактор: {name}" for code, name in rules.STOP_FACTORS.items()},
+}
+
+
 def render_stats(
     counts: dict[str, int],
     skip_reasons: dict[str, int],
@@ -254,19 +270,7 @@ def render_stats(
     shown = counts.get("shown", 0)
     applied = counts.get("applied", 0)
     interview = counts.get("interview", 0)
-    stage_names = {
-        "already": "уже откликался",
-        "rules": "правила",
-        "triage": "быстрая модель по карточке",
-        "stale": "старые",
-        "prefilter": "быстрая модель по тексту",
-        "company": "компания пропущена раньше",
-        "score": "оценка ниже порога",
-        "foreign": "иностранная команда",
-        "gone": "удалена с Hirify",
-        "duplicate": "дубль из другого источника",
-        **{code: f"стоп-фактор: {name}" for code, name in rules.STOP_FACTORS.items()},
-    }
+    stage_names = STAGE_NAMES
     lines = [f"<b>Воронка {escape(period)}</b>", f"Получено: {received}"]
     total_rejected = sum(rejected.values())
     lines.append(f"Отсеяно: {total_rejected}{_pct(total_rejected, received)}")

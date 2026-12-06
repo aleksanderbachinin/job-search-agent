@@ -209,6 +209,20 @@ class Database:
             (ts,) = await cur.fetchone()
         return ts
 
+    async def events_of(self, type_: str) -> list[dict[str, Any]]:
+        """Данные событий одного типа по порядку записи."""
+        async with self.conn.execute("SELECT data FROM events WHERE type = ? ORDER BY id", (type_,)) as cur:
+            return [json.loads(row[0] or "{}") async for row in cur]
+
+    async def status_counts(self) -> dict[str, int]:
+        async with self.conn.execute("SELECT status, COUNT(*) FROM vacancies GROUP BY status") as cur:
+            return {row[0]: row[1] async for row in cur}
+
+    async def oldest_queued_time(self) -> str | None:
+        async with self.conn.execute("SELECT MIN(created_at) FROM vacancies WHERE status = 'queued'") as cur:
+            (ts,) = await cur.fetchone()
+        return ts
+
     async def slugs_with_event(self, type_: str) -> set[str]:
         async with self.conn.execute("SELECT DISTINCT slug FROM events WHERE type = ? AND slug IS NOT NULL", (type_,)) as cur:
             return {row[0] async for row in cur}
@@ -525,8 +539,8 @@ class Database:
 
     # --- статистика ---
 
-    async def event_counts(self, days: int | None) -> dict[str, int]:
-        """Счётчики событий за последние `days` дней (None — за всё время).
+    async def event_counts(self, days: int | None, since: str | None = None) -> dict[str, int]:
+        """Счётчики событий за последние `days` дней (None — за всё время) или после метки since.
 
         Ключи: received, shown, applied, skipped, interview, offer, rejected_by_employer,
         rejected:<stage>.
@@ -535,6 +549,7 @@ class Database:
         args: tuple[Any, ...] = ()
         if days is not None:
             since = (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="seconds")
+        if since is not None:
             sql += " WHERE created_at >= ?"
             args = (since,)
         counts: dict[str, int] = {}
