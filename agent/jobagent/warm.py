@@ -32,4 +32,7 @@ async def keep_warm_once(scorer: Scorer, db: Any) -> bool:
 async def keep_warm_forever(scorer: Scorer, db: Any) -> None:
     while True:
         await asyncio.sleep(CHECK_EVERY_SEC)
-        await keep_warm_once(scorer, db)
+        try:
+            await keep_warm_once(scorer, db)
+        except Exception:  # noqa: BLE001 — сбой записи в базу не должен молча остановить пинги
+            log.exception("Сбой пинга кеша оценки")

@@ -86,7 +86,8 @@ CACHE_1H = {"type": "ephemeral", "ttl": "1h"}
 # Пинг кеша оценки: тот же запрос с пустой вакансией. Чтение 20k токенов из кеша стоит около $0,004,
 # новая запись около $0,083, поэтому кеш выгоднее держать тёплым, чем писать заново (10.12: 47 записей
 # за 7,4 дня после пауз больше часа). Пинг идёт за 10 минут до конца часа; после суток без оценок
-# пинги прекращаются: сутки пингов стоят столько же, сколько одна запись.
+# пинги прекращаются: сутки пингов (~29 по $0,004) стоят примерно как полторы записи,
+# дольше держать кеш без вакансий невыгодно.
 KEEP_WARM_AFTER_SEC = 50 * 60
 KEEP_WARM_FOR_SEC = 24 * 3600
 PING_MAX_TOKENS = 16
@@ -544,19 +545,22 @@ class Scorer:
 
     async def warm_scoring(self) -> Usage:
         """Пинг кеша оценки. Ответ (обрезанный по max_tokens) не разбирается, нужна только стоимость."""
+        started = self.clock()
         raw = await self.client.beta.messages.with_raw_response.parse(
             **self._assess_request(PING_CONTENT, PING_MAX_TOKENS)
         )
         data = raw.http_response.json()
-        self.last_touch = self.clock()
+        self.last_touch = started
         return Usage.from_response(data.get("model") or self.scoring_model, SimpleNamespace(**data["usage"]))
 
     async def assess(
         self, detail: dict[str, Any], feeds: list[dict[str, Any]]
     ) -> tuple[Assessment, Usage]:
         content = "<vacancy>\n" + vacancy_for_prompt(detail, feeds) + "\n</vacancy>"
+        # Кеш читается в начале запроса, а оценка идёт до пары минут: время берём до отправки.
+        started = self.clock()
         resp = await self.client.beta.messages.parse(**self._assess_request(content, 16000))
-        self.last_assess = self.last_touch = self.clock()
+        self.last_assess = self.last_touch = started
         usage = Usage.from_response(resp.model, resp.usage)
         if resp.stop_reason == "refusal":
             raise ScoringError("модель отказалась оценивать вакансию")
