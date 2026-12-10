@@ -3,7 +3,9 @@
 «Зря отсеял» значит «должна пройти», «верно» значит «должна отсеяться». Ответ идёт в набор того
 шага, который отсеял вакансию. Стоп-факторы с ответом «верно» не переносятся: eval оценки сверяет
 только балл, а вакансию отсеяло вето, балл у неё бывает и 4. Дубли склеивает код без модели.
-Ручные записи в наборе сохраняются, записи по той же вакансии заменяет последний ответ аудита.
+Вакансии, по которым владелец потом откликнулся или пропустил, не переносятся: это решение уже
+идёт в примеры решений (applied_examples.md), и в наборе модель видела бы ответ в промпте.
+Записи аудита (note «аудит …») пересобираются целиком при каждом переносе, ручные остаются.
 """
 
 from __future__ import annotations
@@ -34,7 +36,10 @@ def step_for(stage: str | None, verdict: str) -> str | None:
 async def collect(conn: aiosqlite.Connection) -> dict[str, list[dict]]:
     """Последний ответ аудита по каждой вакансии, разложенный по шагам."""
     latest: dict[str, tuple[str, dict]] = {}
-    async with conn.execute("SELECT slug, data, created_at FROM events WHERE type = 'audit' ORDER BY id") as cur:
+    async with conn.execute(
+        "SELECT e.slug, e.data, e.created_at FROM events e JOIN vacancies v ON v.slug = e.slug "
+        "WHERE e.type = 'audit' AND v.status NOT IN ('applied', 'skipped') ORDER BY e.id"
+    ) as cur:
         async for slug, data, created_at in cur:
             latest[slug] = (created_at, json.loads(data or "{}"))
     out: dict[str, list[dict]] = {step: [] for step in FILES}
@@ -50,6 +55,10 @@ async def collect(conn: aiosqlite.Connection) -> dict[str, list[dict]]:
     return out
 
 
+def is_audit(item: dict) -> bool:
+    return str(item.get("note", "")).startswith("аудит ")
+
+
 def merge(path: Path, step: str, items: list[dict]) -> int:
     """Дописывает разметку в набор, возвращает число новых вакансий."""
     data = (
@@ -57,6 +66,8 @@ def merge(path: Path, step: str, items: list[dict]) -> int:
         if path.exists()
         else {"step": step, "about": ABOUT.format(step=step, file=path.name), "items": []}
     )
+    before = {i.get("slug") for i in data["items"] if is_audit(i)}
+    data["items"] = [i for i in data["items"] if not is_audit(i)]
     index = {i.get("slug") or i.get("vacancy_id"): n for n, i in enumerate(data["items"])}
     added = 0
     for item in items:
@@ -65,7 +76,7 @@ def merge(path: Path, step: str, items: list[dict]) -> int:
         else:
             index[item["slug"]] = len(data["items"])
             data["items"].append(item)
-            added += 1
+            added += item["slug"] not in before
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     return added
 

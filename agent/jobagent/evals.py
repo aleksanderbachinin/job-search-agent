@@ -400,7 +400,11 @@ def render_report(run: dict[str, Any]) -> str:
             ]
             lines += ["", f"Разметка «должна пройти», а оценка ниже {s['min_score']}: {len(below)}"]
             lines += [f"  - {describe(i)}: {i['verdict']['score']}, {i['verdict']['verdict']}" for i in below]
-            lines.append(f"Разметка «должна отсеяться», а оценка от {s['min_score']}: {s.get('gold_reject_above', 0)}")
+            above = sum(
+                1 for i in run["items"]
+                if i["verdict"] and i["label"].get("expect") == "reject" and i["verdict"]["score"] >= s["min_score"]
+            )
+            lines.append(f"Разметка «должна отсеяться», а оценка от {s['min_score']}: {above}")
         changed = [i for i in run["items"] if i["verdict"] and i["verdict"]["score"] != i["label"]["score"]]
         if changed:
             lines += ["", "Изменились:"]
@@ -492,7 +496,7 @@ def render_compare(before: dict[str, Any], after: dict[str, Any]) -> str:
         lines.append(f"  средняя разница: {b['mean_diff']:+.2f} → {a['mean_diff']:+.2f}")
         lines.append(f"  совпало со старой оценкой: {b['same']} → {a['same']}")
         lines.append(f"  пересекли порог: {b['crossed_threshold']} → {a['crossed_threshold']}")
-        if "gold_pass_below" in a and (before.get("gold") or after.get("gold")):
+        if "gold_pass_below" in a and (before.get("gold") and after.get("gold")):
             lines.append(f"  «должна пройти» ниже порога: {b.get('gold_pass_below', '?')} → {a['gold_pass_below']}")
             lines.append(f"  «должна отсеяться» от порога: {b.get('gold_reject_above', '?')} → {a['gold_reject_above']}")
     lines.append(f"  ошибки модели: {b['errors']} → {a['errors']}")

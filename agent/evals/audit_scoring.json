@@ -73,16 +73,6 @@
    "note": "аудит 2026-12-09: верно, стадия score"
   },
   {
-   "slug": "1578320-product-manager",
-   "expect": "pass",
-   "note": "аудит 2026-12-09: зря отсеял, стадия score"
-  },
-  {
-   "slug": "1569255-head-product-fluix-ai",
-   "expect": "pass",
-   "note": "аудит 2026-12-09: зря отсеял, стадия foreign_team"
-  },
-  {
    "slug": "1583672-product-manager-cfd-trading",
    "expect": "reject",
    "note": "аудит 2026-12-10: верно, стадия score"

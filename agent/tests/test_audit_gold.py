@@ -54,3 +54,20 @@ def test_merge_creates_file(tmp_path):
     path = tmp_path / "audit_triage.json"
     assert audit_gold.merge(path, "triage", [{"slug": "x", "expect": "pass", "note": "n"}]) == 1
     assert json.loads(path.read_text(encoding="utf-8"))["step"] == "triage"
+
+
+async def test_owner_decision_after_audit_excludes_vacancy(db):
+    # Отклик или пропуск уже попадает в примеры решений: в наборе он подсказал бы модели ответ.
+    slug = await audited(db, 1, "score", "miss")
+    await db.update(slug, status="applied")
+    assert (await audit_gold.collect(db.conn))["scoring"] == []
+
+
+def test_merge_drops_stale_audit_items_keeps_manual(tmp_path):
+    path = tmp_path / "audit_scoring.json"
+    path.write_text(json.dumps({"step": "scoring", "about": "", "items": [
+        {"slug": "a", "expect": "pass", "note": "руками"},
+        {"slug": "old", "expect": "pass", "note": "аудит 2026-12-03: зря отсеял, стадия score"},
+    ]}), encoding="utf-8")
+    audit_gold.merge(path, "scoring", [{"slug": "c", "expect": "pass", "note": "аудит 2026-12-10: зря отсеял, стадия score"}])
+    assert [i["slug"] for i in json.loads(path.read_text(encoding="utf-8"))["items"]] == ["a", "c"]
