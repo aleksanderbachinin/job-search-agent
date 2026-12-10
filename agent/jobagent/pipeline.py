@@ -33,6 +33,8 @@ STAGE_FORCED = "forced"
 # Столько сбоев подряд на разных вакансиях — сбой системы (модель, ключ, Hirify), а не вакансий:
 # очередь встаёт на паузу, попытки вакансий не тратятся (инцидент 01.12: 47 вакансий в error).
 FAIL_STREAK_PAUSE = 4
+# format_priority оценки: офис или гибрид с поддержкой переезда.
+RELOCATION = "office_relocation"
 
 
 class CardSink(Protocol):
@@ -300,12 +302,15 @@ class Pipeline:
         return detail, company
 
     @staticmethod
-    def _vetoes(stops: list[str], feeds: list[dict], known: dict | None, ru_label: str) -> list[str]:
+    def _vetoes(
+        stops: list[str], feeds: list[dict], known: dict | None, ru_label: str, format_priority: str = ""
+    ) -> list[str]:
         """Стоп-факторы, которые отсеивают. «Иностранная команда» без метки ❌ не отсев (код без
         доказательств), метка ❌ без кода тоже: владелец видит её в карточке. В ленте ОАЭ формат и
         команда не отсев, в ленте Forward Deployed команда не отсев; метка владельца «RU-компания»
-        снимает вето команды."""
-        if ru_label != "foreign":
+        снимает вето команды. С релокацией (офис или гибрид с переездом) команда тоже не отсев:
+        кандидат переезжает сам (10.12: за 02–10.12 так не дошли до бота 4 вакансии с оценкой 4)."""
+        if ru_label != "foreign" or format_priority == RELOCATION:
             stops = [s for s in stops if s != "foreign_team"]
         exempt = rules.exempt_stops(feeds)
         out = [s for s in dict.fromkeys(stops) if s not in exempt]
@@ -361,7 +366,8 @@ class Pipeline:
         if forced:
             return await self._show(v, assessment.score)
         if stops := self._vetoes(
-            assessment.stop_factors, v.feeds, detail.get("known_company"), assessment.ru_label
+            assessment.stop_factors, v.feeds, detail.get("known_company"), assessment.ru_label,
+            assessment.format_priority,
         ):
             labels = ", ".join(rules.STOP_FACTORS.get(s, s) for s in stops)
             return await self.reject(v, stops[0], f"{assessment.score}/5, стоп-фактор: {labels}. {assessment.verdict}")

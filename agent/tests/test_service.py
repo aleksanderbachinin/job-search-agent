@@ -419,16 +419,19 @@ async def test_pipeline_foreign_label_without_stop_factor_is_shown(db):
 class StopScorer(FakeScorer):
     """Оценка с заданными стоп-факторами и RU-меткой."""
 
-    def __init__(self, stops, ru_label="indirect", **kw):
+    def __init__(self, stops, ru_label="indirect", format_priority="remote_from_russia", **kw):
         super().__init__(**kw)
         self.stops = stops
         self.ru_label = ru_label
+        self.format_priority = format_priority
         self.details = []
 
     async def assess(self, d, feeds):
         self.assessed += 1
         self.details.append(d)
-        a = assessment(self.score).model_copy(update={"stop_factors": self.stops, "ru_label": self.ru_label})
+        a = assessment(self.score).model_copy(
+            update={"stop_factors": self.stops, "ru_label": self.ru_label, "format_priority": self.format_priority}
+        )
         return a, Usage("sonnet", 5000, 400, 4000)
 
 
@@ -1225,6 +1228,25 @@ async def test_pipeline_foreign_team_veto_needs_foreign_label(db):
     # Код вето «иностранная команда» без метки ❌ не отсеивает: это и был отсев без доказательств.
     v, _, _ = await run_one(db, StopScorer(["foreign_team"], ru_label="hidden", score=4))
     assert v.status == "shown"
+
+
+async def test_pipeline_foreign_team_not_veto_with_relocation(db):
+    # 10.12: с релокацией кандидат переезжает сам, иностранная команда там не отсев
+    # (Tradebyte, Delivery Hero, adjoe получали 4/5 и не доходили до бота).
+    v, _, sink = await run_one(db, StopScorer(["foreign_team"], ru_label="foreign", format_priority="office_relocation", score=4))
+    assert v.status == "shown" and sink.cards
+
+
+async def test_relocation_keeps_score_threshold_and_other_vetoes(db):
+    v, _, _ = await run_one(db, StopScorer(["foreign_team"], ru_label="foreign", format_priority="office_relocation", score=3))
+    assert v.status == "rejected" and v.stage == "score"
+
+
+async def test_relocation_does_not_lift_other_stop_factors(db):
+    v, _, _ = await run_one(
+        db, StopScorer(["foreign_team", "edtech_retail"], ru_label="foreign", format_priority="office_relocation", score=5)
+    )
+    assert v.status == "rejected" and v.stage == "edtech_retail"
 
 
 async def test_pipeline_does_not_remember_foreign_from_linkedin(db):
