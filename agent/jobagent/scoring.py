@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import anthropic
@@ -79,6 +82,15 @@ TRIAGE_REJECT_FAMILIES = {
 # Вакансии приходят по одной, часто реже раза в 5 минут: кеш на 5 минут почти каждый раз
 # записывался заново. За час между оценками проходит в 9 случаях из 10 (данные 2026-10-28).
 CACHE_1H = {"type": "ephemeral", "ttl": "1h"}
+
+# Пинг кеша оценки: тот же запрос с пустой вакансией. Чтение 20k токенов из кеша стоит около $0,004,
+# новая запись около $0,083, поэтому кеш выгоднее держать тёплым, чем писать заново (10.12: 47 записей
+# за 7,4 дня после пауз больше часа). Пинг идёт за 10 минут до конца часа; после суток без оценок
+# пинги прекращаются: сутки пингов стоят столько же, сколько одна запись.
+KEEP_WARM_AFTER_SEC = 50 * 60
+KEEP_WARM_FOR_SEC = 24 * 3600
+PING_MAX_TOKENS = 16
+PING_CONTENT = "<vacancy>\nПроверка связи, вакансии нет. Ответ не нужен.\n</vacancy>"
 
 PREFILTER_INSTRUCTIONS = """Ты решаешь, отсеять ли вакансию до дорогой оценки. Перед тобой полный текст
 вакансии и критерии поиска с описанием кандидата.
@@ -434,8 +446,13 @@ class Scorer:
         scoring_effort: str = "medium",
         client: anthropic.AsyncAnthropic | None = None,
         server_fallback: bool = True,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.client = client or anthropic.AsyncAnthropic()
+        self.clock = clock
+        # Время последней настоящей оценки и последнего обращения к кешу оценки (оценка или пинг).
+        self.last_assess: float | None = None
+        self.last_touch: float | None = None
         # Серверный fallback есть только у Anthropic API; OpenRouter на него отвечает 400.
         self.server_fallback = server_fallback
         self.triage_model = triage_model
@@ -501,20 +518,45 @@ class Scorer:
         label = PREFILTER_CONDITIONS[answer.condition]
         return Triage(relevant=False, reason=f"{answer.reason} (отсев: {label})"), usage
 
-    async def assess(
-        self, detail: dict[str, Any], feeds: list[dict[str, Any]]
-    ) -> tuple[Assessment, Usage]:
-        content = "<vacancy>\n" + vacancy_for_prompt(detail, feeds) + "\n</vacancy>"
+    def _assess_request(self, content: str, max_tokens: int) -> dict[str, Any]:
+        """Запрос оценки. Пинг кеша шлёт его же, иначе он прогреет не тот кеш."""
         fallback = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if self.server_fallback else {}
-        resp = await self.client.beta.messages.parse(
+        return dict(
             model=self.scoring_model,
-            max_tokens=16000,
+            max_tokens=max_tokens,
             system=self.scoring_system,
             output_config={"effort": self.scoring_effort},
             messages=[{"role": "user", "content": content}],
             output_format=Assessment,
             **fallback,
         )
+
+    def warm_due(self) -> bool:
+        """Пора пинговать: настоящая оценка была меньше суток назад, а к кешу не обращались 50 минут."""
+        if self.last_assess is None or self.last_touch is None:
+            return False
+        now = self.clock()
+        return now - self.last_assess < KEEP_WARM_FOR_SEC and now - self.last_touch >= KEEP_WARM_AFTER_SEC
+
+    def mark_warm_attempt(self) -> None:
+        """Отметка до пинга: неудачный пинг повторится через 50 минут, а не на следующей проверке."""
+        self.last_touch = self.clock()
+
+    async def warm_scoring(self) -> Usage:
+        """Пинг кеша оценки. Ответ (обрезанный по max_tokens) не разбирается, нужна только стоимость."""
+        raw = await self.client.beta.messages.with_raw_response.parse(
+            **self._assess_request(PING_CONTENT, PING_MAX_TOKENS)
+        )
+        data = raw.http_response.json()
+        self.last_touch = self.clock()
+        return Usage.from_response(data.get("model") or self.scoring_model, SimpleNamespace(**data["usage"]))
+
+    async def assess(
+        self, detail: dict[str, Any], feeds: list[dict[str, Any]]
+    ) -> tuple[Assessment, Usage]:
+        content = "<vacancy>\n" + vacancy_for_prompt(detail, feeds) + "\n</vacancy>"
+        resp = await self.client.beta.messages.parse(**self._assess_request(content, 16000))
+        self.last_assess = self.last_touch = self.clock()
         usage = Usage.from_response(resp.model, resp.usage)
         if resp.stop_reason == "refusal":
             raise ScoringError("модель отказалась оценивать вакансию")

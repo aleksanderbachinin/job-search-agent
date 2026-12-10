@@ -21,6 +21,7 @@ from .bot import Notifier, make_bot, make_dispatcher
 from .config import AGENT_DIR, Settings
 from .db import Database
 from .facts import FactFileError
+from .warm import keep_warm_forever
 from .health import config_summary, load_evaluated_models, unevaluated_models, watchdog_forever
 from .chrome import chrome_router
 from .facancy import FacancyClient, poll_forever
@@ -160,6 +161,7 @@ def create_app(settings: Settings) -> FastAPI:
             ),
             asyncio.create_task(dp.start_polling(bot, handle_signals=False), name="bot"),
             asyncio.create_task(watchdog_forever(db, notifier), name="watchdog"),
+            asyncio.create_task(keep_warm_forever(scorer, db), name="keep_warm"),
             asyncio.create_task(audit_forever(db, bot, settings.telegram_owner_id), name="audit"),
         ]
         if facancy_client:
