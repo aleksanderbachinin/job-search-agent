@@ -150,3 +150,9 @@ async def test_anthropic_client_sends_no_session_id(monkeypatch):
     client = make_client("", transport=_capturing_transport(captured))
     await _ask(client, "правила", "вакансия")
     assert "x-session-id" not in captured[0].headers
+
+
+def test_openrouter_client_keeps_sdk_tcp_keepalive():
+    client = make_client("sk-or-test")
+    pool = client._client._transport._pool
+    assert pool._socket_options, "без socket_options зависшее соединение ждёт read timeout 600 с"

@@ -49,9 +49,9 @@ async def _sticky_session(request) -> None:
         return
     try:
         body = json.loads(request.content or b"{}")
-    except ValueError:
+        key = json.dumps([body.get("model"), body.get("system")], ensure_ascii=False, sort_keys=True)
+    except Exception:  # без заголовка запрос всё равно пройдёт, просто без липкости
         return
-    key = json.dumps([body.get("model"), body.get("system")], ensure_ascii=False, sort_keys=True)
     request.headers["x-session-id"] = "jobagent-" + hashlib.sha256(key.encode()).hexdigest()[:32]
 
 
@@ -61,14 +61,16 @@ def make_client(openrouter_api_key: str = "", max_retries: int = 2, transport=No
     Ключ OpenRouter передаётся явно: так ANTHROPIC_API_KEY из .env в OpenRouter не уходит.
     transport — подмена HTTP в тестах.
     """
+    # transport=None нельзя передавать явно: SDK тогда не ставит свой транспорт с TCP keepalive.
+    kw = {"transport": transport} if transport is not None else {}
     if openrouter_api_key:
-        http = anthropic.DefaultAsyncHttpxClient(transport=transport, event_hooks={"request": [_sticky_session]})
+        http = anthropic.DefaultAsyncHttpxClient(**kw, event_hooks={"request": [_sticky_session]})
         return anthropic.AsyncAnthropic(
             api_key=openrouter_api_key, base_url=OPENROUTER_BASE_URL, max_retries=max_retries, http_client=http
         )
     if transport is not None:
         return anthropic.AsyncAnthropic(
-            max_retries=max_retries, http_client=anthropic.DefaultAsyncHttpxClient(transport=transport)
+            max_retries=max_retries, http_client=anthropic.DefaultAsyncHttpxClient(**kw)
         )
     return anthropic.AsyncAnthropic(max_retries=max_retries)
 
