@@ -1249,6 +1249,13 @@ async def test_relocation_does_not_override_owner_not_ru_mark(db):
     assert v.status == "rejected" and v.stage == "foreign_team"
 
 
+async def test_owner_not_ru_mark_vetoes_even_without_model_code(db):
+    # С 10.12 Sonnet при релокации не ставит foreign_team: пометку владельца держит код.
+    await db.set_company("Remoteria", "foreign", source="owner")
+    v, _, _ = await run_one(db, StopScorer([], ru_label="foreign", format_priority="office_relocation", score=4))
+    assert v.status == "rejected" and v.stage == "foreign_team"
+
+
 async def test_relocation_does_not_lift_other_stop_factors(db):
     v, _, _ = await run_one(
         db, StopScorer(["foreign_team", "edtech_retail"], ru_label="foreign", format_priority="office_relocation", score=5)

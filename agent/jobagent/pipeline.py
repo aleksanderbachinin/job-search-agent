@@ -312,8 +312,11 @@ class Pipeline:
         кандидат переезжает сам (10.12: за 02–10.12 так не дошли до бота 4 вакансии с оценкой 4),
         но не для компании, которую владелец сам пометил «Не RU»."""
         owner_foreign = bool(known and known["source"] == "owner" and known["ru_label"] == "foreign")
-        if ru_label != "foreign" or (format_priority == RELOCATION and not owner_foreign):
+        if not owner_foreign and (ru_label != "foreign" or format_priority == RELOCATION):
             stops = [s for s in stops if s != "foreign_team"]
+        if owner_foreign:
+            # Пометку «Не RU» держит код: при релокации модель код foreign_team не ставит.
+            stops = [*stops, "foreign_team"]
         exempt = rules.exempt_stops(feeds)
         out = [s for s in dict.fromkeys(stops) if s not in exempt]
         if known and known["source"] == "owner" and known["ru_label"] != "foreign":
