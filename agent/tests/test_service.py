@@ -1242,6 +1242,13 @@ async def test_relocation_keeps_score_threshold_and_other_vetoes(db):
     assert v.status == "rejected" and v.stage == "score"
 
 
+async def test_relocation_does_not_override_owner_not_ru_mark(db):
+    # «Не RU-компания» от владельца важнее релокации.
+    await db.set_company("Remoteria", "foreign", source="owner")
+    v, _, _ = await run_one(db, StopScorer(["foreign_team"], ru_label="foreign", format_priority="office_relocation", score=4))
+    assert v.status == "rejected" and v.stage == "foreign_team"
+
+
 async def test_relocation_does_not_lift_other_stop_factors(db):
     v, _, _ = await run_one(
         db, StopScorer(["foreign_team", "edtech_retail"], ru_label="foreign", format_priority="office_relocation", score=5)

@@ -33,7 +33,7 @@ STAGE_FORCED = "forced"
 # Столько сбоев подряд на разных вакансиях — сбой системы (модель, ключ, Hirify), а не вакансий:
 # очередь встаёт на паузу, попытки вакансий не тратятся (инцидент 01.12: 47 вакансий в error).
 FAIL_STREAK_PAUSE = 4
-# format_priority оценки: офис или гибрид с поддержкой переезда.
+# format_priority оценки: офис или гибрид с переездом (с поддержкой, а в ленте ОАЭ и без неё).
 RELOCATION = "office_relocation"
 
 
@@ -309,8 +309,10 @@ class Pipeline:
         доказательств), метка ❌ без кода тоже: владелец видит её в карточке. В ленте ОАЭ формат и
         команда не отсев, в ленте Forward Deployed команда не отсев; метка владельца «RU-компания»
         снимает вето команды. С релокацией (офис или гибрид с переездом) команда тоже не отсев:
-        кандидат переезжает сам (10.12: за 02–10.12 так не дошли до бота 4 вакансии с оценкой 4)."""
-        if ru_label != "foreign" or format_priority == RELOCATION:
+        кандидат переезжает сам (10.12: за 02–10.12 так не дошли до бота 4 вакансии с оценкой 4),
+        но не для компании, которую владелец сам пометил «Не RU»."""
+        owner_foreign = bool(known and known["source"] == "owner" and known["ru_label"] == "foreign")
+        if ru_label != "foreign" or (format_priority == RELOCATION and not owner_foreign):
             stops = [s for s in stops if s != "foreign_team"]
         exempt = rules.exempt_stops(feeds)
         out = [s for s in dict.fromkeys(stops) if s not in exempt]
