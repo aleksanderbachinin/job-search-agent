@@ -1,0 +1,31 @@
+{
+ "step": "prefilter",
+ "about": "Разметка Александра из ежедневного аудита отсеянного в боте: «зря» = pass, «верно» = reject. Пополняется командой `cli audit-gold --db <снимок>`. Прогон: cli eval prefilter --gold evals/audit_prefilter.json --db <снимок>",
+ "items": [
+  {
+   "slug": "facancy-372177",
+   "expect": "reject",
+   "note": "аудит 2026-12-03: верно, стадия prefilter"
+  },
+  {
+   "slug": "facancy-372128",
+   "expect": "pass",
+   "note": "аудит 2026-12-03: зря отсеял, стадия prefilter"
+  },
+  {
+   "slug": "1494358-ai-adoption-product-lead",
+   "expect": "reject",
+   "note": "аудит 2026-12-05: верно, стадия prefilter"
+  },
+  {
+   "slug": "1552499-ai-contact-center-lead",
+   "expect": "reject",
+   "note": "аудит 2026-12-06: верно, стадия prefilter"
+  },
+  {
+   "slug": "1555926-ai-product-strategist",
+   "expect": "reject",
+   "note": "аудит 2026-12-07: верно, стадия prefilter"
+  }
+ ]
+}

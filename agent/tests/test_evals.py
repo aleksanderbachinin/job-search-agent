@@ -466,3 +466,17 @@ def test_prefilter_pool_skips_facancy_rows_rejected_before_full_text():
 
     pool = select("prefilter", [v("a", "rejected", "triage"), v("b", "rejected", "prefilter"), v("c", "shown", None)])
     assert [x.slug for x in pool] == ["b", "c"]
+
+
+def test_scoring_summary_counts_gold_misses():
+    def item(slug, expect, old, new):
+        return {"slug": slug, "error": None, "bucket": f"gold_{expect}",
+                "label": {"score": old, "decision": None, "expect": expect}, "verdict": {"score": new}}
+
+    s = evals.summarize("scoring", [
+        item("a", "pass", 3, 3),  # должна пройти, но ниже порога
+        item("b", "pass", 3, 4),
+        item("c", "reject", 3, 4),  # должна отсеяться, но прошла
+        item("d", "reject", 3, 2),
+    ])
+    assert s["gold_pass_below"] == 1 and s["gold_reject_above"] == 1

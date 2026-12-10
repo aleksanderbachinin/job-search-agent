@@ -1,0 +1,101 @@
+{
+ "step": "scoring",
+ "about": "Разметка Александра из ежедневного аудита отсеянного в боте: «зря» = pass, «верно» = reject. Пополняется командой `cli audit-gold --db <снимок>`. Прогон: cli eval scoring --gold evals/audit_scoring.json --db <снимок>",
+ "items": [
+  {
+   "slug": "1499709-founding-product-engineer-ai",
+   "expect": "reject",
+   "note": "аудит 2026-12-03: верно, стадия score"
+  },
+  {
+   "slug": "1434842-product-manager-growth-monetization",
+   "expect": "pass",
+   "note": "аудит 2026-12-03: зря отсеял, стадия score"
+  },
+  {
+   "slug": "1432153-product-manager-ai-development",
+   "expect": "pass",
+   "note": "аудит 2026-12-03: зря отсеял, стадия score"
+  },
+  {
+   "slug": "1539384-fractional-growth-and-product-marketer-mental-health",
+   "expect": "reject",
+   "note": "аудит 2026-12-04: верно, стадия score"
+  },
+  {
+   "slug": "1534384-enterprise-ai-product-manager",
+   "expect": "reject",
+   "note": "аудит 2026-12-04: верно, стадия score"
+  },
+  {
+   "slug": "1535777-lead-product-manager-bonus-system",
+   "expect": "reject",
+   "note": "аудит 2026-12-04: верно, стадия score"
+  },
+  {
+   "slug": "facancy-372324",
+   "expect": "reject",
+   "note": "аудит 2026-12-05: верно, стадия score"
+  },
+  {
+   "slug": "facancy-372372",
+   "expect": "reject",
+   "note": "аудит 2026-12-05: верно, стадия score"
+  },
+  {
+   "slug": "1544181-head-growth-mobile-apps",
+   "expect": "reject",
+   "note": "аудит 2026-12-05: верно, стадия score"
+  },
+  {
+   "slug": "1564350-ai-deployment-lead",
+   "expect": "reject",
+   "note": "аудит 2026-12-08: верно, стадия score"
+  },
+  {
+   "slug": "facancy-372437",
+   "expect": "reject",
+   "note": "аудит 2026-12-08: верно, стадия score"
+  },
+  {
+   "slug": "facancy-372436",
+   "expect": "reject",
+   "note": "аудит 2026-12-08: верно, стадия score"
+  },
+  {
+   "slug": "1567994-senior-igaming-product-manager",
+   "expect": "reject",
+   "note": "аудит 2026-12-09: верно, стадия score"
+  },
+  {
+   "slug": "1568234-product-specialist-advertising-creative-generation",
+   "expect": "reject",
+   "note": "аудит 2026-12-09: верно, стадия score"
+  },
+  {
+   "slug": "1578320-product-manager",
+   "expect": "pass",
+   "note": "аудит 2026-12-09: зря отсеял, стадия score"
+  },
+  {
+   "slug": "1569255-head-product-fluix-ai",
+   "expect": "pass",
+   "note": "аудит 2026-12-09: зря отсеял, стадия foreign_team"
+  },
+  {
+   "slug": "1583672-product-manager-cfd-trading",
+   "expect": "reject",
+   "note": "аудит 2026-12-10: верно, стадия score"
+  },
+  {
+   "slug": "facancy-372620",
+   "expect": "reject",
+   "note": "аудит 2026-12-10: верно, стадия score"
+  },
+  {
+   "slug": "facancy-372661",
+   "expect": "reject",
+   "note": "аудит 2026-12-10: верно, стадия score"
+  }
+ ]
+}

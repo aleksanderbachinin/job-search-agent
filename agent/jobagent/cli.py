@@ -273,6 +273,8 @@ def main(argv: list[str] | None = None) -> None:
         "--backend", choices=("claude-code", "api"), default="claude-code",
         help="claude-code — через `claude -p` по подписке (по умолчанию), api — Claude API за счёт ключа из .env",
     )
+    ag = sub.add_parser("audit-gold", help="перенести разметку аудита из снимка базы в наборы agent/evals/audit_*.json")
+    ag.add_argument("--db", type=Path, default=evals.SNAPSHOT_PATH, help="снимок базы")
     ex = sub.add_parser("examples", help="пересобрать примеры решений в applied_examples.md из снимка базы")
     ex.add_argument("--db", type=Path, default=evals.SNAPSHOT_PATH, help="снимок базы")
     pk = sub.add_parser("package", help="собрать пакет отклика одной вакансии без базы и бота")
@@ -328,6 +330,10 @@ def main(argv: list[str] | None = None) -> None:
         asyncio.run(cmd_package(s, args.vacancy_id, args.file, args.out))
     elif args.cmd == "package-eval":
         asyncio.run(cmd_package_eval(s, args.fixtures))
+    elif args.cmd == "audit-gold":
+        from . import audit_gold
+        for step, (added, total) in asyncio.run(audit_gold.update_files(evals.GOLD_DIR, args.db)).items():
+            print(f"{step}: новых {added}, всего в наборе {total}")
     elif args.cmd == "examples":
         from . import examples
 

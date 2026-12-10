@@ -1,0 +1,61 @@
+{
+ "step": "triage",
+ "about": "Разметка Александра из ежедневного аудита отсеянного в боте: «зря» = pass, «верно» = reject. Пополняется командой `cli audit-gold --db <снимок>`. Прогон: cli eval triage --gold evals/audit_triage.json --db <снимок>",
+ "items": [
+  {
+   "slug": "1534165-regional-marketing-manager-mea",
+   "expect": "reject",
+   "note": "аудит 2026-12-04: верно, стадия triage"
+  },
+  {
+   "slug": "1539356-senior-ai-architect-python",
+   "expect": "reject",
+   "note": "аудит 2026-12-04: верно, стадия triage"
+  },
+  {
+   "slug": "1544512-director-ai-security",
+   "expect": "reject",
+   "note": "аудит 2026-12-05: верно, стадия triage"
+  },
+  {
+   "slug": "1551694-d2c-growth-manager-shopify",
+   "expect": "reject",
+   "note": "аудит 2026-12-06: верно, стадия triage"
+  },
+  {
+   "slug": "1560143-cto-ai",
+   "expect": "reject",
+   "note": "аудит 2026-12-08: верно, стадия triage"
+  },
+  {
+   "slug": "1565540-performance-marketer-google-meta",
+   "expect": "reject",
+   "note": "аудит 2026-12-08: верно, стадия triage"
+  },
+  {
+   "slug": "1576839-senior-marketing-leader-prop-trading",
+   "expect": "reject",
+   "note": "аудит 2026-12-09: верно, стадия triage"
+  },
+  {
+   "slug": "1575886-social-media-community-executive",
+   "expect": "reject",
+   "note": "аудит 2026-12-09: верно, стадия triage"
+  },
+  {
+   "slug": "1578574-campaign-operations-web3",
+   "expect": "reject",
+   "note": "аудит 2026-12-10: верно, стадия triage"
+  },
+  {
+   "slug": "1579440-vision-care-brand-manager",
+   "expect": "reject",
+   "note": "аудит 2026-12-10: верно, стадия triage"
+  },
+  {
+   "slug": "1582238-client-experience-digital-director",
+   "expect": "reject",
+   "note": "аудит 2026-12-10: верно, стадия triage"
+  }
+ ]
+}
