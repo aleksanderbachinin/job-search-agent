@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import time
 
@@ -34,14 +36,39 @@ def canonical_model(name: str) -> str:
     return name.removeprefix("anthropic/").replace(".", "-")
 
 
-def make_client(openrouter_api_key: str = "", max_retries: int = 2) -> anthropic.AsyncAnthropic:
+async def _sticky_session(request) -> None:
+    """Заголовок x-session-id из модели и system prompt запроса.
+
+    OpenRouter раскидывает Claude по провайдерам (Anthropic, Bedrock, Vertex), кеш у каждого свой.
+    Липкость к провайдеру без session_id считается и по первому сообщению, а это вакансия,
+    каждый раз новая: половина оценок попадала на холодный кеш и заново писала 20k токенов
+    по двойной цене (10.12). Общий session_id на шаг держит запросы у одного провайдера,
+    при его сбое OpenRouter всё равно уходит на запасного.
+    """
+    if request.method != "POST" or not request.url.path.endswith("/messages"):
+        return
+    try:
+        body = json.loads(request.content or b"{}")
+    except ValueError:
+        return
+    key = json.dumps([body.get("model"), body.get("system")], ensure_ascii=False, sort_keys=True)
+    request.headers["x-session-id"] = "jobagent-" + hashlib.sha256(key.encode()).hexdigest()[:32]
+
+
+def make_client(openrouter_api_key: str = "", max_retries: int = 2, transport=None) -> anthropic.AsyncAnthropic:
     """С ключом OpenRouter — клиент к OpenRouter, иначе обычный (ключ ANTHROPIC_API_KEY из окружения).
 
     Ключ OpenRouter передаётся явно: так ANTHROPIC_API_KEY из .env в OpenRouter не уходит.
+    transport — подмена HTTP в тестах.
     """
     if openrouter_api_key:
+        http = anthropic.DefaultAsyncHttpxClient(transport=transport, event_hooks={"request": [_sticky_session]})
         return anthropic.AsyncAnthropic(
-            api_key=openrouter_api_key, base_url=OPENROUTER_BASE_URL, max_retries=max_retries
+            api_key=openrouter_api_key, base_url=OPENROUTER_BASE_URL, max_retries=max_retries, http_client=http
+        )
+    if transport is not None:
+        return anthropic.AsyncAnthropic(
+            max_retries=max_retries, http_client=anthropic.DefaultAsyncHttpxClient(transport=transport)
         )
     return anthropic.AsyncAnthropic(max_retries=max_retries)
 

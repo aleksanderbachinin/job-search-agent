@@ -103,3 +103,50 @@ def test_config_error(code, msg, expected):
     from jobagent.llm import config_error
 
     assert config_error(_status_error(code, msg)) is expected
+
+
+def _capturing_transport(captured: list):
+    import httpx2
+
+    def handler(request):
+        captured.append(request)
+        return httpx2.Response(200, json={
+            "id": "msg_test", "type": "message", "role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "{}"}], "stop_reason": "end_turn", "stop_sequence": None,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        })
+
+    return httpx2.MockTransport(handler)
+
+
+async def _ask(client, system, text, model="anthropic/claude-sonnet-5.5"):
+    await client.messages.create(
+        model=model, max_tokens=10, system=system, messages=[{"role": "user", "content": text}]
+    )
+
+
+async def test_openrouter_session_id_follows_system_prompt_not_vacancy():
+    """OpenRouter держит запросы у провайдера с тёплым кешем только при общем session_id.
+
+    Без него ключ липкости считается и по первому сообщению, а это вакансия, каждый раз новая
+    (10.12: половина оценок Sonnet заново писала кеш 20k токенов)."""
+    captured = []
+    client = make_client("sk-or-test", transport=_capturing_transport(captured))
+    scoring = [{"type": "text", "text": "правила оценки", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]
+    await _ask(client, scoring, "вакансия 1")
+    await _ask(client, scoring, "вакансия 2")
+    await _ask(client, "правила отсева", "вакансия 1")
+    await _ask(client, scoring, "вакансия 1", model="anthropic/claude-haiku-5.5")
+    ids = [r.headers.get("x-session-id") for r in captured]
+    assert all(ids) and all(len(i) <= 256 for i in ids)
+    assert ids[0] == ids[1]
+    assert ids[2] != ids[0] and ids[3] != ids[0]
+
+
+async def test_anthropic_client_sends_no_session_id(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    captured = []
+    client = make_client("", transport=_capturing_transport(captured))
+    await _ask(client, "правила", "вакансия")
+    assert "x-session-id" not in captured[0].headers
