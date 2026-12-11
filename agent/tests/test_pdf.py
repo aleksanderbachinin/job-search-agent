@@ -234,7 +234,7 @@ def test_markdown_keeps_fact_ids(fb):
     md = to_markdown(SHORT_DRAFT, fb, CONTACTS)
     assert "<!-- MPS-1 -->" in md
     assert "<!-- SKILL-2 -->" in md
-    assert "Jan 2024 – Aug 2025" in md  # даты места работы из файла опыта
+    assert "Jan 2024 - Aug 2025" in md  # даты из файла опыта, тире заменено дефисом для ATS
     assert "MPSTATS" in md and SHORT_DRAFT.headline in md
 
 
@@ -248,8 +248,8 @@ def test_telegram_is_optional_in_pdf_and_markdown(fb):
     assert without_tg.count(b"/URI") * 2 == with_tg.count(b"/URI") and b"/URI ()" not in without_tg
     md = to_markdown(SHORT_DRAFT, fb, no_tg, "en")
     assert "Telegram" not in md
-    assert f"{CONTACTS.email} | [LinkedIn]({CONTACTS.linkedin})\n" in md
-    assert "[Telegram](https://t.me/example)" in to_markdown(SHORT_DRAFT, fb, CONTACTS, "en")
+    assert f"{CONTACTS.email} | [linkedin.com/in/example]({CONTACTS.linkedin})\n" in md
+    assert "[t.me/example](https://t.me/example)" in to_markdown(SHORT_DRAFT, fb, CONTACTS, "en")
 
 
 def test_long_summary_and_skills_are_trimmed_after_employers(fb):
@@ -306,3 +306,40 @@ def test_side_projects_are_cut_last(fb):
     # До Side projects срезано всё, что разрешено резать раньше них.
     assert len(fitted.side_projects) < 2
     assert "trim_skills" in steps or len(fitted.skills) <= 3
+
+
+def _pdf_text(pdf: bytes, tmp_path) -> str:
+    """Текст PDF, как его достаёт парсер резюме (pdftotext без -layout)."""
+    import shutil
+    import subprocess
+
+    if not shutil.which("pdftotext"):
+        pytest.skip("нет pdftotext")
+    path = tmp_path / "cv.pdf"
+    path.write_bytes(pdf)
+    return subprocess.run(["pdftotext", str(path), "-"], capture_output=True, text=True, check=True).stdout
+
+
+def test_ats_reads_title_company_dates_in_order(fb, tmp_path):
+    from jobagent.pdf import employer_name, job_dates
+
+    text = _pdf_text(render_pdf(SHORT_DRAFT, fb, CONTACTS, "en")[0], tmp_path)
+    for job in SHORT_DRAFT.jobs:
+        line = f"{job.title} | {employer_name(job.employer, 'en')} | {job_dates(job.employer, fb, 'en')}"
+        assert line in text  # одна строка: таблица с датами справа ставила даты перед должностью
+    assert "–" not in text and "—" not in text
+
+
+def test_ats_sees_contact_urls_and_degree(fb, tmp_path):
+    text = _pdf_text(render_pdf(SHORT_DRAFT, fb, CONTACTS, "en")[0], tmp_path)
+    assert "linkedin.com/in/example" in text and "t.me/example" in text
+    assert "Specialist degree in Marketing" in text and "Bachelor's equivalent" in text
+
+
+def test_headline_spells_out_pm():
+    from jobagent.pdf import display_headline
+
+    assert display_headline("Senior PM | B2B SaaS", "en") == "Senior Product Manager | B2B SaaS"
+    assert display_headline("AI PM / AI Product Builder", "en") == "AI Product Manager / AI Product Builder"
+    assert display_headline("Product Marketing Manager", "en") == "Product Marketing Manager"
+    assert display_headline("PMM", "en") == "PMM"

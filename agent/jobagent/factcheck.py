@@ -205,6 +205,29 @@ def _is_subsequence(items: list[str], order: tuple[str, ...]) -> bool:
     return all(code in it for code in items)
 
 
+HEADLINE_FOCUS_MAX = 70
+# Слова должностей и грейдов: в фокусе их не бывает, иначе через фокус проходит новая должность.
+HEADLINE_FOCUS_TITLE = re.compile(
+    r"\b(PM|PO|CPO|CTO|CEO|COO|VP|Manager|Head|Director|Lead|Chief|Officer|Owner|Founder|Builder"
+    r"|Senior|Principal|Staff|Менеджер|Руководитель|Директор|Лид|Head)\b"
+)
+
+
+def headline_ok(headline: str, allowed: tuple[str, ...]) -> bool:
+    """Заголовок: разрешённое позиционирование целиком или «позиционирование | фокус под вакансию».
+
+    Фокус (домен, тип продукта словами вакансии) идёт после первого « | »: до 70 знаков, без тире
+    без второго « | » и без слов должностей и грейдов. Сама должность в заголовке всегда из файла опыта, её не повысить."""
+    if headline in allowed:
+        return True
+    base, sep, focus = headline.partition(" | ")
+    focus = focus.strip()
+    return (
+        bool(sep) and base in allowed and bool(focus) and len(focus) <= HEADLINE_FOCUS_MAX
+        and "|" not in focus and not re.search(r"[–—]", focus) and not HEADLINE_FOCUS_TITLE.search(focus)
+    )
+
+
 def check_resume(
     draft: ResumeDraft,
     req_map: RequirementMap,
@@ -232,7 +255,7 @@ def check_resume(
     if len(set(known)) != len(known) or not _is_subsequence(known, composition):
         out.append(Violation("resume", "composition", "порядок: " + ", ".join(codes)))
 
-    if draft.headline not in (fb.headlines if headlines is None else headlines):
+    if not headline_ok(draft.headline, fb.headlines if headlines is None else headlines):
         out.append(Violation("headline", "headline", draft.headline))
 
     for i, claim in enumerate(draft.summary):

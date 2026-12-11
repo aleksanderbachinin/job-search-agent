@@ -652,3 +652,23 @@ def test_fd_headline_allowed_only_when_passed(fb, req_map):
     assert "headline" not in codes(check_resume(draft, req_map, fb, "en", (FD_HEADLINE,)))
     usual = _resume(fb, VALID_BUILDER)
     assert "headline" in codes(check_resume(usual, req_map, fb, "en", (FD_HEADLINE,)))
+
+
+def test_headline_may_add_vacancy_focus_but_not_a_new_title():
+    from jobagent.factcheck import headline_ok
+
+    allowed = ("Product Manager", "Growth PM")
+    assert headline_ok("Product Manager", allowed)
+    assert headline_ok("Product Manager | B2B SaaS, Fintech", allowed)
+    assert not headline_ok("Head of Product | B2B SaaS", allowed)  # должность не из файла опыта
+    assert not headline_ok("Product Manager | Growth PM", allowed)  # вторая должность в фокусе
+    assert not headline_ok("Product Manager | ", allowed)
+    assert not headline_ok("Product Manager | " + "x" * 71, allowed)
+    assert not headline_ok("Product Manager | AI – SaaS", allowed)
+    # должность, которой нет среди разрешённых, тоже не проходит через фокус
+    assert not headline_ok("Product Manager | Director of Product", allowed)
+    assert not headline_ok("Product Manager | Group PM, Fintech", allowed)
+    assert not headline_ok("Product Manager | Head of Product, Fintech", allowed)
+    assert not headline_ok("Product Manager | B2B | Staff PM", allowed)
+    assert not headline_ok("Product Manager | B2B | Fintech", allowed)  # только один фокус
+    assert headline_ok("Product Manager | AI agents, 0 to 1", allowed)

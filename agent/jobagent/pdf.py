@@ -13,13 +13,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from reportlab.lib.colors import HexColor
-from reportlab.lib.enums import TA_LEFT, TA_RIGHT
+from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer
 
 from jobagent.facts import FactBase
 from jobagent.package_models import Claim, Job, Lang, ResumeDraft, RoleType, SideProject
@@ -56,15 +56,21 @@ class Contacts:
     location_line: str
 
 
+def _visible_url(url: str) -> str:
+    """Адрес текстом, как его прочитает ATS: без схемы, www и хвостового слеша."""
+    return re.sub(r"^https?://(www\.)?", "", url).rstrip("/")
+
+
 def contact_links(contacts: Contacts) -> list[tuple[str, str]]:
     """Ссылки шапки резюме (подпись, адрес). Telegram необязателен: пустой не выводится, без мёртвой ссылки."""
     links = [("LinkedIn", contacts.linkedin), ("Telegram", contacts.telegram)]
     return [(label, url) for label, url in links if url]
 
 
+# Разделитель « | », а не «·»: его одинаково режут все парсеры резюме.
 LOCATION_LINE: dict[Lang, str] = {
-    "en": "UTC+3 · Remote · Open to relocation · English C1 · Russian native · Spanish B1",
-    "ru": "UTC+3 · Удалённо · Готов к переезду · Английский C1 · Русский родной · Испанский B1",
+    "en": "UTC+3 | Remote | Open to relocation | English C1 | Russian native | Spanish B1",
+    "ru": "UTC+3 | Удалённо | Готов к переезду | Английский C1 | Русский родной | Испанский B1",
 }
 
 # ---------- шрифты ----------
@@ -109,15 +115,12 @@ STYLES: dict[str, ParagraphStyle] = {
     "summary": _style("summary", FONT, 9.5, 13),
     "section": _style("section", FONT_BOLD, 12.5, 16, textColor=BLUE),
     "company": _style("company", FONT_BOLD, 10.5, 13),
-    "meta": _style("meta", FONT_ITALIC, 8.5, 11, textColor=GREY, alignment=TA_RIGHT),
     "bullet": _style("bullet", FONT, 9.3, 12.4, leftIndent=12, bulletIndent=3, alignment=TA_LEFT),
     "body": _style("body", FONT, 9.3, 12.4),
 }
 
 MARGIN_X = 16 * mm
 MARGIN_Y = 11 * mm
-DATES_WIDTH = 42 * mm
-FRAME_PAD = 6
 
 NAME: dict[Lang, str] = {"en": "Alexander Bachinin", "ru": "Александр Бачинин"}
 SECTIONS: dict[Lang, dict[str, str]] = {
@@ -126,13 +129,13 @@ SECTIONS: dict[Lang, dict[str, str]] = {
         "side_projects": "Side projects", "education": "Education",
     },
     "ru": {
-        "summary": "О себе", "experience": "Опыт", "skills": "Навыки",
+        "summary": "О себе", "experience": "Опыт работы", "skills": "Навыки",
         "side_projects": "Личные проекты", "education": "Образование",
     },
 }
 EDUCATION: dict[Lang, str] = {
-    "en": "RANEPA, Marketing; Translation and Translation Studies (2014)",
-    "ru": "РАНХиГС, маркетинг; «Перевод и переводоведение» (2014)",
+    "en": "RANEPA (2014): Specialist degree in Marketing (5-year program, Bachelor's equivalent); Professional diploma in English Translation and Interpreting",
+    "ru": "РАНХиГС (2014): диплом специалиста, маркетолог (5 лет); диплом переводчика английского языка",
 }
 
 _MONTHS_RU = {
@@ -162,7 +165,22 @@ def job_dates(code: str, fb: FactBase, lang: Lang) -> str:
     if lang == "ru":
         dates = re.sub(r"\b(" + "|".join(_MONTHS_RU) + r")\b", lambda m: _MONTHS_RU[m.group(1)], dates)
         dates = dates.replace("early", "начало")
-    return dates
+    # Обычный дефис: «Jan 2024 - Aug 2025» парсеры резюме разбирают надёжнее, чем с «–».
+    return re.sub(r"\s*[–—]\s*", " - ", dates)
+
+
+def display_headline(headline: str, lang: Lang) -> str:
+    """Заголовок для резюме: «PM» раскрывается в «Product Manager», ATS ищет полное название роли."""
+    if lang != "en":
+        return headline
+    return re.sub(r"(?<![A-Za-z])PM(?![A-Za-z])", "Product Manager", headline)
+
+
+def contact_line(contacts: Contacts) -> list[tuple[str, str | None]]:
+    """Части строки контактов (текст, ссылка): адреса видны текстом, а не прячутся за словом «LinkedIn»."""
+    parts: list[tuple[str, str | None]] = [(contacts.email, None)]
+    parts += [(_visible_url(url), url) for _, url in contact_links(contacts)]
+    return parts
 
 
 def _esc(text: str) -> str:
@@ -206,12 +224,12 @@ def _flowables(draft: ResumeDraft, fb: FactBase, contacts: Contacts, lang: Lang)
     f: list = [
         Paragraph(NAME[lang], s["name"]),
         Spacer(1, 2),
-        Paragraph(_inline(draft.headline), s["headline"]),
+        Paragraph(_inline(display_headline(draft.headline, lang)), s["headline"]),
         Spacer(1, 2),
         Paragraph(
             " | ".join(
-                [_esc(contacts.email)]
-                + [f'<link href="{_esc(url)}" {link}>{label}</link>' for label, url in contact_links(contacts)]
+                f'<link href="{_esc(url)}" {link}>{_esc(text)}</link>' if url else _esc(text)
+                for text, url in contact_line(contacts)
             ),
             s["contacts"],
         ),
@@ -221,22 +239,11 @@ def _flowables(draft: ResumeDraft, fb: FactBase, contacts: Contacts, lang: Lang)
     f += _section(titles["summary"])
     f.append(Paragraph(_inline(_summary_text(draft)), s["summary"]))
     f += _section(titles["experience"])
-    width = A4[0] - 2 * MARGIN_X - 2 * FRAME_PAD  # у фрейма platypus свой отступ по 6 pt с каждой стороны
     for job in draft.jobs:
-        head = (
-            f"{_esc(employer_name(job.employer, lang))} "
-            f'<font name="{FONT}" color="#1a73e8">· {_esc(job.title)}</font>'
-        )
-        row = Table(
-            [[Paragraph(head, s["company"]), Paragraph(_esc(job_dates(job.employer, fb, lang)), s["meta"])]],
-            colWidths=[width - DATES_WIDTH, DATES_WIDTH],
-        )
-        row.setStyle(TableStyle([
-            ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-            ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ]))
-        f.append(row)
+        # Одна строка текста без таблицы: должность, компания, даты. Таблица с датами в правой колонке
+        # при извлечении текста ставила даты перед должностью, и парсер ATS терял связь места и срока.
+        f.append(Paragraph(job_header(job.title, employer_name(job.employer, lang), job_dates(job.employer, fb, lang)),
+                           s["company"]))
         f += [Paragraph(_inline(b.text), s["bullet"], bulletText="•") for b in job.bullets]
         f.append(Spacer(1, 4))
     f += _section(titles["skills"])
@@ -252,12 +259,21 @@ def _flowables(draft: ResumeDraft, fb: FactBase, contacts: Contacts, lang: Lang)
     return f
 
 
+def job_header(title: str, employer: str, dates: str) -> str:
+    """«**Должность** | Компания | даты» для Paragraph: должность первой, её ATS сверяет с вакансией."""
+    return (
+        f"<b>{_esc(title)}</b>"
+        f'<font name="{FONT}" color="#1a73e8"> | {_esc(employer)}</font>'
+        f'<font name="{FONT_ITALIC}" size="8.5" color="#555555"> | {_esc(dates)}</font>'
+    )
+
+
 def render_pdf(draft: ResumeDraft, fb: FactBase, contacts: Contacts, lang: Lang) -> tuple[bytes, int]:
     """PDF резюме и число страниц."""
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
         buf, pagesize=A4, leftMargin=MARGIN_X, rightMargin=MARGIN_X, topMargin=MARGIN_Y, bottomMargin=MARGIN_Y,
-        title=f"{NAME[lang]}, {draft.headline.split('|')[0].strip()}", author=NAME[lang], invariant=1,
+        title=f"{NAME[lang]}, {display_headline(draft.headline, lang).split('|')[0].strip()}", author=NAME[lang], invariant=1,
     )
     doc.build(_flowables(draft, fb, contacts, lang))
     return buf.getvalue(), doc.page
@@ -364,16 +380,16 @@ def to_markdown(draft: ResumeDraft, fb: FactBase, contacts: Contacts, lang: Lang
     titles = SECTIONS[lang]
     lines = [
         f"# {NAME[lang]}",
-        f"**{draft.headline}**",
+        f"**{display_headline(draft.headline, lang)}**",
         contacts.location_line,
-        " | ".join([contacts.email] + [f"[{label}]({url})" for label, url in contact_links(contacts)]),
+        " | ".join(f"[{text}]({url})" if url else text for text, url in contact_line(contacts)),
         "",
         f"## {titles['summary']}",
     ]
     lines += [f"{c.text} {_ids(c)}".rstrip() for c in draft.summary]
     lines += ["", f"## {titles['experience']}"]
     for job in draft.jobs:
-        lines += ["", f"### {employer_name(job.employer, lang)} · {job.title} · {job_dates(job.employer, fb, lang)}"]
+        lines += ["", f"### {job.title} | {employer_name(job.employer, lang)} | {job_dates(job.employer, fb, lang)}"]
         lines += [f"- {b.text} {_ids(b)}".rstrip() for b in job.bullets]
     lines += ["", f"## {titles['skills']}"]
     lines += [f"- {c.text} {_ids(c)}".rstrip() for c in draft.skills]
