@@ -104,7 +104,31 @@ cd agent && uv run python -m jobagent.cli test-webhook <webhook_id>
 | Ключи | `/opt/jobagent/app/agent/.env`. Рабочий файл: только в нём есть `HIRIFY_WEBHOOK_SECRET` |
 | Сервис | `systemctl status jobagent`, логи: `journalctl -u jobagent -f` |
 | HTTPS | Caddy, `/etc/caddy/Caddyfile`. Наружу открыты только `/hirify/webhook` и `/healthz` |
-| Бэкап | Таймер `jobagent-backup.timer` в 03:30 UTC: `/usr/local/bin/jobagent-backup` кладёт консистентную копию базы и пакеты в `/opt/jobagent/backups/`, 14 последних. Mac забирает свежий архив в 10:00 (`./backup_pull.sh`, launchd `com.jobagent.backup-pull`, лог `~/Library/Logs/jobagent-backup-pull.log`) в `agent/data/backups/`, 30 последних. Ключ `~/.ssh/id_ed25519_jobagent_backup` на сервере может только отдать архив |
+| Бэкап | Таймер `jobagent-backup.timer` в 03:30 UTC: `/usr/local/bin/jobagent-backup` кладёт консистентную копию базы и пакеты в `/opt/jobagent/backups/`, 14 последних. Mac забирает свежий архив в `agent/data/backups/`, 30 последних, см. «Копия бэкапа на Mac» ниже |
+
+### Копия бэкапа на Mac
+
+Единственная копия вне сервера. launchd `com.jobagent.backup-pull` запускает `./backup_pull.sh` каждые 15 минут и при входе в систему. Скрипт сам решает, есть ли работа:
+
+- Копия последнего ночного бэкапа уже есть: выходит молча.
+- Крышка закрыта (Mac проснулся на несколько секунд): выходит молча, ждёт полного пробуждения.
+- Иначе скачивает, до 4 попыток с паузой 20 секунд. Не вышло: строка `✗` с причиной в логе, следующая попытка через 15 минут.
+
+Архив попадает в папку только после проверки: целый gzip, `integrity_check`, в базе есть вакансии. Имя и дата файла: время бэкапа на сервере (UTC). Если последней копии 2 дня и больше и скачать не вышло, приходит уведомление macOS, раз в день.
+
+Ключ `~/.ssh/id_ed25519_jobagent_backup` на сервере может только отдать архив. `~/.ssh/config` скрипт не читает: иначе ssh берёт основной ключ, и вместо архива приходит приветствие сервера.
+
+Лог: `~/Library/Logs/jobagent-backup-pull.log`. Запуск руками: `./backup_pull.sh`. Установка или обновление задания, из папки `agent/`:
+
+```bash
+sed -e "s#__PROJECT_DIR__#$(dirname "$PWD")#" -e "s#__HOME__#$HOME#g" launchd/backup-pull.plist.template > ~/Library/LaunchAgents/com.jobagent.backup-pull.plist
+```
+
+```bash
+launchctl bootout gui/$UID/com.jobagent.backup-pull; launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.jobagent.backup-pull.plist
+```
+
+### Выкладка
 
 Выкладка идёт из git-коммита, а не из рабочей папки. Сначала закоммитьте правки, затем из папки «Agent Job Search»:
 
