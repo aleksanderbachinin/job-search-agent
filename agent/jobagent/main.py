@@ -29,6 +29,8 @@ from .health import config_summary, load_evaluated_models, unevaluated_models, w
 from .chrome import chrome_router
 from .facancy import FacancyClient, poll_forever
 from .hirify import HirifyClient
+from .hiring import HiringSearch
+from .hiring_bot import HiringRunner
 from .ingest import reconcile_forever, webhook_router
 from .llm import canonical_model, make_client
 from .package import PackageBuilder
@@ -144,6 +146,21 @@ def make_package_runner(settings: Settings, bot: Bot | None, db: Database) -> Pa
     )
 
 
+def make_hiring_runner(
+    settings: Settings, bot: Bot | None, db: Database, client: anthropic.AsyncAnthropic
+) -> HiringRunner | None:
+    """Поиск нанимающего менеджера в LinkedIn по кнопке; None — нет ключа ScrapeCreators, кнопки тоже нет."""
+    if not settings.scrapecreators_api_key:
+        return None
+    return HiringRunner(
+        bot, db, settings.telegram_owner_id,
+        # Свой клиент на каждый поиск: он считает кредиты, а оценка вакансий в это время тратит свои.
+        lambda v: HiringSearch(
+            v, LinkedInResearch(settings.scrapecreators_api_key), client, settings.triage_model
+        ),
+    )
+
+
 def create_app(settings: Settings) -> FastAPI:
     settings.require(
         "hirify_api_key", "hirify_webhook_secret", "telegram_bot_token", "telegram_owner_id"
@@ -154,15 +171,18 @@ def create_app(settings: Settings) -> FastAPI:
     bot = make_bot(settings.telegram_bot_token)
     package_runner = make_package_runner(settings, bot, db)
     chrome = bool(settings.chrome_worker_token)
+    claude = make_client(settings.openrouter_api_key)
+    hiring_runner = make_hiring_runner(settings, bot, db, claude)
     notifier = Notifier(
-        bot, settings.telegram_owner_id, package_button=package_runner is not None, chrome_button=chrome
+        bot, settings.telegram_owner_id, package_button=package_runner is not None, chrome_button=chrome,
+        hiring_button=hiring_runner is not None,
     )
     scorer = Scorer(
         settings.knowledge_dir,
         settings.triage_model,
         settings.scoring_model,
         settings.scoring_effort,
-        client=make_client(settings.openrouter_api_key),
+        client=claude,
         server_fallback=not settings.openrouter_api_key,
     )
     research = LinkedInResearch(settings.scrapecreators_api_key) if settings.scrapecreators_api_key else None
@@ -188,7 +208,8 @@ def create_app(settings: Settings) -> FastAPI:
                 await db.log_event("package_failed", row["slug"], version=row["version"], code="restart")
         elif resumed := await package_runner.resume():
             log.info("Сборок пакетов продолжено после перезапуска: %d", resumed)
-        dp = make_dispatcher(db, hirify, settings.telegram_owner_id, package_runner, chrome_button=chrome)
+        dp = make_dispatcher(db, hirify, settings.telegram_owner_id, package_runner, chrome_button=chrome,
+                             hiring_runner=hiring_runner)
         tasks = [
             asyncio.create_task(pipeline.run_forever(), name="pipeline"),
             asyncio.create_task(
@@ -235,6 +256,7 @@ def create_app(settings: Settings) -> FastAPI:
         finally:
             # Сборки пакетов тоже: оборванная останется building, её продолжит следующий старт.
             tasks += list(package_runner.tasks) if package_runner else []
+            tasks += list(hiring_runner.tasks) if hiring_runner else []
             for t in tasks:
                 t.cancel()
             for t in tasks:
@@ -269,6 +291,8 @@ def configure_logging() -> None:
     )
     # На DEBUG aiosqlite пишет параметры SQL-запросов, а в них текст вакансии, резюме и письма.
     logging.getLogger("aiosqlite").setLevel(logging.WARNING)
+    # На INFO httpx пишет адреса запросов, а в запросах к ScrapeCreators ссылки на профили людей.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def main() -> None:

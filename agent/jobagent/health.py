@@ -85,7 +85,10 @@ def config_summary(s: Settings, version: str, unevaluated: list[str], packages: 
         f"пакет {m(s.package_model)}, проверка пакета {m(s.package_check_model)}.",
         f"Отсев по тексту: {'включён' if s.prefilter else 'выключен'}. Порог {s.min_score}/5. "
         f"Опрос лент раз в {s.reconcile_hours:g} ч.",
-        "LinkedIn-проверка " + ("включена." if s.scrapecreators_api_key else "выключена: нет SCRAPECREATORS_API_KEY."),
+        "LinkedIn-проверка " + (
+            "и поиск нанимающего менеджера включены." if s.scrapecreators_api_key
+            else "выключена, кнопки поиска менеджера нет: нет SCRAPECREATORS_API_KEY."
+        ),
         f"Facancy: опрос раз в {s.facancy_hours:g} ч." if s.facancy else "Facancy выключен (FACANCY=0).",
         "Резюме под вакансию: " + (
             "выключены, причина в журнале." if not packages

@@ -92,7 +92,7 @@ class LinkedInResearch:
     async def aclose(self) -> None:
         await self._http.aclose()
 
-    async def _get(self, path: str, **params: Any) -> dict[str, Any]:
+    async def get(self, path: str, **params: Any) -> dict[str, Any]:
         resp = await self._http.get(path, params=params)
         if resp.status_code == 404 and path == "/v1/google/search":
             return {"results": [], "credits_charged": 0}
@@ -102,8 +102,8 @@ class LinkedInResearch:
         self.credits_used += 1 if charged is None else int(charged)
         return data
 
-    async def _google(self, query: str) -> list[dict[str, Any]]:
-        data = await self._get("/v1/google/search", query=query)
+    async def google(self, query: str) -> list[dict[str, Any]]:
+        data = await self.get("/v1/google/search", query=query)
         return data.get("results") or []
 
     async def research(self, company: str | None, description: str = "") -> dict[str, Any] | None:
@@ -118,7 +118,7 @@ class LinkedInResearch:
         try:
             people: list[dict[str, Any]] = []
             for name in variants[:MAX_NAME_TRIES]:
-                if people := await self._google(f'site:linkedin.com/in "{name}"'):
+                if people := await self.google(f'site:linkedin.com/in "{name}"'):
                     break
             out: dict[str, Any] = {
                 "query_company": name,
@@ -127,10 +127,10 @@ class LinkedInResearch:
                     for r in people[:MAX_PEOPLE]
                 ],
             }
-            pages = await self._google(f'site:linkedin.com/company "{name}"')
+            pages = await self.google(f'site:linkedin.com/company "{name}"')
             url = next((m.group(0) for r in pages if (m := COMPANY_URL.match(r.get("url") or ""))), None)
             if url:
-                out["company"] = company_summary(await self._get("/v1/linkedin/company", url=url))
+                out["company"] = company_summary(await self.get("/v1/linkedin/company", url=url))
             return out
         except (httpx.HTTPError, ValueError) as e:
             log.warning("LinkedIn-проверка «%s» не удалась: %s", name, e)

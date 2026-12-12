@@ -17,6 +17,7 @@ from .chrome import apply_url, can_offer, is_hh_vacancy, render_result
 from .db import Database, Vacancy
 from .facancy import SOURCE as FACANCY
 from .hirify import HirifyClient, HirifyError, tracker_id_from
+from .hiring_bot import HiringRunner, build_hiring_router
 from .package_bot import PackageRunner, build_package_router
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ HELP = """Я присылаю вакансии из ваших фильтров 
 ✉️ Подготовить сопроводительное письмо: то же для письма; если резюме уже готово, напишу под него и положу в ту же папку
 ✏️ Переделать под резюме или письмом: пересоберу его с вашей правкой
 🌐 Откликнуться через Chrome: когда Mac и Chrome открыты, заполню форму отклика этим резюме и письмом (чего ещё нет, сначала соберу); нажимаете «Отправить» вы. Для вакансий hh.ru кнопки нет: там вы откликаетесь сами
+👤 Найти нанимающего менеджера: по нажатию поищу в LinkedIn, кто может отвечать за эту позицию, и пришлю ссылки на профили, до трёх человек. Сам никому не пишу. Кнопка остаётся и после отклика
 После отклика можно отметить интервью, оффер или отказ.
 ⏭ Пропуск с причиной «Не RU-компания» запомнит компанию: её следующие вакансии оценка увидит как иностранную команду.
 
@@ -73,9 +75,16 @@ def _contact_button(b: InlineKeyboardBuilder, v: Vacancy) -> int:
     return 0
 
 
-def kb_new(v: Vacancy, expanded: bool = False, package: bool = False, chrome: bool = False) -> InlineKeyboardMarkup:
+def _hiring_button(b: InlineKeyboardBuilder, v: Vacancy) -> None:
+    b.button(text="👤 Найти нанимающего менеджера", callback_data=f"hm:{v.vacancy_id}")
+
+
+def kb_new(
+    v: Vacancy, expanded: bool = False, package: bool = False, chrome: bool = False, hiring: bool = False
+) -> InlineKeyboardMarkup:
     """package — показывать кнопки резюме и письма: сборщик есть, только если заданы контакты кандидата.
-    chrome — показывать «Откликнуться через Chrome»: на сервере задан CHROME_WORKER_TOKEN."""
+    chrome — показывать «Откликнуться через Chrome»: на сервере задан CHROME_WORKER_TOKEN.
+    hiring — показывать «Найти нанимающего менеджера»: на сервере задан SCRAPECREATORS_API_KEY."""
     b = InlineKeyboardBuilder()
     b.button(text="🔗 Открыть", url=vacancy_url(v.slug, v.detail))
     _details_button(b, v, expanded)
@@ -90,6 +99,9 @@ def kb_new(v: Vacancy, expanded: bool = False, package: bool = False, chrome: bo
         b.button(text="📝 Подготовить резюме для отклика", callback_data=f"pk:{v.vacancy_id}")
         b.button(text="✉️ Подготовить сопроводительное письмо", callback_data=f"lt:{v.vacancy_id}")
         sizes += [1, 1]
+    if hiring:
+        _hiring_button(b, v)
+        sizes.append(1)
     b.adjust(*sizes)
     return b.as_markup()
 
@@ -103,7 +115,10 @@ def kb_skip_reasons(v: Vacancy) -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def kb_status(v: Vacancy, status_label: str, with_stages: bool, expanded: bool = False) -> InlineKeyboardMarkup:
+def kb_status(
+    v: Vacancy, status_label: str, with_stages: bool, expanded: bool = False, hiring: bool = False
+) -> InlineKeyboardMarkup:
+    """with_stages — отклик ещё в работе: есть кнопки этапов и поиск нанимающего (hiring, как в kb_new)."""
     b = InlineKeyboardBuilder()
     b.button(text=status_label, callback_data="nop")
     b.button(text="🔗 Открыть", url=vacancy_url(v.slug, v.detail))
@@ -115,19 +130,24 @@ def kb_status(v: Vacancy, status_label: str, with_stages: bool, expanded: bool =
         for code, (_, label) in STAGES.items():
             b.button(text=label, callback_data=f"st:{v.vacancy_id}:{code}")
         sizes.append(len(STAGES))
+        if hiring:
+            _hiring_button(b, v)
+            sizes.append(1)
     b.adjust(*sizes)
     return b.as_markup()
 
 
-def kb_for(v: Vacancy, expanded: bool, package: bool = False, chrome: bool = False) -> InlineKeyboardMarkup:
+def kb_for(
+    v: Vacancy, expanded: bool, package: bool = False, chrome: bool = False, hiring: bool = False
+) -> InlineKeyboardMarkup:
     """Клавиатура по текущему статусу вакансии: нужна, когда раскрываем или сворачиваем карточку."""
     if v.status == "skipped":
         return kb_status(v, f"⏭ Пропущено: {SKIP_REASONS.get(v.reason or '', v.reason or '')}", False, expanded)
     if v.status == "applied":
         if v.stage in STAGES:
-            return kb_status(v, STAGES[v.stage][1], v.stage == "interview", expanded)
-        return kb_status(v, "✅ Откликнулся", True, expanded)
-    return kb_new(v, expanded, package, chrome)
+            return kb_status(v, STAGES[v.stage][1], v.stage == "interview", expanded, hiring)
+        return kb_status(v, "✅ Откликнулся", True, expanded, hiring)
+    return kb_new(v, expanded, package, chrome, hiring)
 
 
 def is_expanded(message: Message | None) -> bool:
@@ -140,16 +160,23 @@ def is_expanded(message: Message | None) -> bool:
 class Notifier:
     """Отправляет владельцу карточки и алерты."""
 
-    def __init__(self, bot: Bot, owner_id: int, package_button: bool = False, chrome_button: bool = False):
+    def __init__(
+        self, bot: Bot, owner_id: int, package_button: bool = False, chrome_button: bool = False,
+        hiring_button: bool = False,
+    ):
         self.bot = bot
         self.owner_id = owner_id
         self.package_button = package_button
         self.chrome_button = chrome_button
+        self.hiring_button = hiring_button
 
     async def send_card(self, v: Vacancy) -> int:
         text = render_full(v.title, v.assessment or {}, v.feeds, v.detail, expanded=False)
         msg = await self.bot.send_message(
-            self.owner_id, text, reply_markup=kb_new(v, package=self.package_button, chrome=self.chrome_button),
+            self.owner_id, text,
+            reply_markup=kb_new(
+                v, package=self.package_button, chrome=self.chrome_button, hiring=self.hiring_button
+            ),
             disable_web_page_preview=True,
         )
         return msg.message_id
@@ -183,6 +210,7 @@ def build_router(
     owner_id: int,
     package_runner: PackageRunner | None = None,
     chrome_button: bool = False,
+    hiring_button: bool = False,
 ) -> Router:
     package_button = package_runner is not None
     router = Router()
@@ -236,7 +264,7 @@ def build_router(
             return
         expanded = action == "dt"
         text = render_full(v.title, v.assessment or {}, v.feeds, v.detail, expanded)
-        await cb.message.edit_text(text, reply_markup=kb_for(v, expanded, package_button, chrome_button), disable_web_page_preview=True)
+        await cb.message.edit_text(text, reply_markup=kb_for(v, expanded, package_button, chrome_button, hiring_button), disable_web_page_preview=True)
         await cb.answer()
 
     async def reveal(cb: CallbackQuery, v: Vacancy) -> str | None:
@@ -266,7 +294,8 @@ def build_router(
         expanded = is_expanded(cb.message)
         text = render_full(v.title, v.assessment or {}, v.feeds, v.detail, expanded)
         await cb.message.edit_text(
-            text, reply_markup=kb_for(v, expanded, package_button, chrome_button), disable_web_page_preview=True
+            text, reply_markup=kb_for(v, expanded, package_button, chrome_button, hiring_button),
+            disable_web_page_preview=True,
         )
 
     @router.callback_query(F.data.startswith("ct:"))
@@ -331,7 +360,9 @@ def build_router(
                 note = "Отметил у себя, но в трекер Hirify записать не удалось"
         await db.update(v.slug, status="applied", tracker_id=tracker_id)
         await db.log_event("applied", v.slug)
-        await cb.message.edit_reply_markup(reply_markup=kb_status(v, "✅ Откликнулся", True, is_expanded(cb.message)))
+        await cb.message.edit_reply_markup(
+            reply_markup=kb_status(v, "✅ Откликнулся", True, is_expanded(cb.message), hiring_button)
+        )
         await cb.answer(note)
 
     @router.callback_query(F.data.startswith("sk:"))
@@ -347,7 +378,9 @@ def build_router(
         v = await load(cb, cb.data.split(":")[1])
         if v is None:
             return
-        await cb.message.edit_reply_markup(reply_markup=kb_new(v, is_expanded(cb.message), package_button, chrome_button))
+        await cb.message.edit_reply_markup(
+            reply_markup=kb_new(v, is_expanded(cb.message), package_button, chrome_button, hiring_button)
+        )
         await cb.answer()
 
     @router.callback_query(F.data.startswith("sr:"))
@@ -413,7 +446,7 @@ def build_router(
             await db.set_company(v.company, "indirect", source="owner")
         note = "Записал. Карточка уже показана"
         if v.assessment and await db.update_if_status(v.slug, "rejected", status="shown", stage=None):
-            notifier = Notifier(cb.bot, owner_id, package_button, chrome_button)
+            notifier = Notifier(cb.bot, owner_id, package_button, chrome_button, hiring_button)
             message_id = await notifier.send_card(v)
             await db.update(v.slug, tg_message_id=message_id)
             await db.log_event("shown", v.slug, score=v.score, audit=True)
@@ -448,7 +481,7 @@ def build_router(
         await db.update(v.slug, stage=code)
         await db.log_event(code, v.slug)
         await cb.message.edit_reply_markup(
-            reply_markup=kb_status(v, label, code == "interview", is_expanded(cb.message))
+            reply_markup=kb_status(v, label, code == "interview", is_expanded(cb.message), hiring_button)
         )
         await cb.answer(note)
 
@@ -461,11 +494,14 @@ def make_dispatcher(
     owner_id: int,
     package_runner: PackageRunner | None = None,
     chrome_button: bool = False,
+    hiring_runner: HiringRunner | None = None,
 ) -> Dispatcher:
     dp = Dispatcher()
     dp.include_router(
-        build_router(db, hirify, owner_id, package_runner, chrome_button)
+        build_router(db, hirify, owner_id, package_runner, chrome_button, hiring_runner is not None)
     )
     if package_runner is not None:
         dp.include_router(build_package_router(db, package_runner, owner_id))
+    if hiring_runner is not None:
+        dp.include_router(build_hiring_router(db, hiring_runner, owner_id))
     return dp

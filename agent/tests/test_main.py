@@ -112,6 +112,12 @@ def test_sql_parameters_are_not_logged():
     assert logging.getLogger("aiosqlite").getEffectiveLevel() >= logging.WARNING
 
 
+def test_request_urls_are_not_logged():
+    # В адресах запросов к ScrapeCreators ссылки на профили людей и посты из контактов.
+    main.configure_logging()
+    assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
+
+
 def broken_knowledge(tmp_path):
     """Копия файлов знаний, где у пункта MPS-1 нет номера факта: ошибка разметки файла опыта."""
     import shutil
