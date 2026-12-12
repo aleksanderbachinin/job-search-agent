@@ -2,10 +2,15 @@
 
 Запуск: `uv run python -m jobagent.cli chrome-worker` (или launchd, см. agent/README.md).
 
-Цикл: SSH-туннель к сервису → забрать запрос (POST /chrome/jobs/claim) → собрать пакет по подписке
-Claude (`claude -p`, без ключа API) в общей папке откликов → запустить `claude -p --chrome`, который
-открывает страницу отклика в Chrome и заполняет форму данными из профиля, резюме и письмом → сообщить
-итог в бот. Кнопку отправки формы агент не нажимает: это делает владелец.
+Цикл: SSH-туннель к сервису → отправить итоги, которые не ушли в прошлый раз → забрать готовые пакеты
+(резюме и письмо собирает сервер) в общую папку откликов → если открыт Chrome, забрать запрос
+(POST /chrome/jobs/claim) → запустить `claude -p --chrome`, который открывает страницу отклика и
+заполняет форму данными из профиля, резюме и письмом → сообщить итог в бот. Нет готового пакета —
+Mac собирает его сам по подписке. Кнопку отправки формы агент не нажимает: это делает владелец.
+
+Mac с закрытой крышкой просыпается раз в 20–90 минут на несколько секунд. В это время воркер ничего не
+берёт: запрос завис бы до следующего пробуждения и держал бы всю очередь. Если Mac уснул посреди
+работы, запрос возвращается в очередь.
 
 Личные данные для формы (телефон, город, ожидания) лежат только здесь, в agent/chrome_worker.json
 (в .gitignore, права 600). На сервер они не уходят: туда идёт только сводка, какие поля заполнены.
@@ -14,32 +19,59 @@ Claude (`claude -p`, без ключа API) в общей папке откли�
 from __future__ import annotations
 
 import asyncio
+import base64
+import fcntl
 import json
 import logging
 import os
 import re
 import shutil
 import subprocess
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from .claude_code import ClaudeCodeClient, ClaudeCodeError, child_env, load_result
+from .claude_code import (
+    SLEEP_GAP_SEC,
+    SUBSCRIPTION_TOKEN,
+    ClaudeCodeBusyError,
+    ClaudeCodeClient,
+    ClaudeCodeError,
+    ClaudeCodeLimitError,
+    ClaudeCodeLoginError,
+    ClaudeCodeSleepError,
+    child_env,
+    communicate,
+    limit_pause,
+    load_result,
+    suspended_sec,
+)
 from .config import AGENT_DIR
 from .package import Contacts, PackageBuilder, PackageError
 from .package_eval import vacancy_from_detail
-from .package_store import write_files
+from .package_store import save_files, write_files
 from .scoring import EXPERIENCE_DIR, MASTER_RESUME
 
 log = logging.getLogger(__name__)
 
 CONFIG_FILE = AGENT_DIR / "chrome_worker.json"
+STATE_DIR = AGENT_DIR / "data" / "chrome_worker"  # неотправленные итоги и замок «воркер уже запущен»
 POLL_SEC = 30
 FILL_TIMEOUT_SEC = 20 * 60
-REPORT_ATTEMPTS = 20  # итог повторяется до 10 минут при poll_sec 30
+# Сколько ждать ответа Claude после того, как Mac спал посреди запроса: соединение чаще всего уже мертво.
+BUILD_AFTER_SLEEP_SEC = 120
+FILL_AFTER_SLEEP_SEC = 180
+LOGIN_RETRY_SEC = 10 * 60
+BUSY_RETRY_SEC = 5 * 60
+SAVE_ATTEMPTS = 3  # столько раз пробуем сохранить пакет, потом пишем в бот
+TUNNEL_UP_SEC = 20
+MANIFEST = "package.json"
 # Инструменты Claude in Chrome, которые нужны для заполнения. Без javascript_tool: форма заполняется
 # как человеком, а не скриптом в странице.
 CHROME_TOOLS = [
@@ -337,14 +369,15 @@ def failure_note(e: Exception) -> str:
     return f"Сбой на Mac: {type(e).__name__}, подробности в журнале Mac"
 
 
-def write_apply_md(folder: Path, job: dict[str, Any], vacancy: dict[str, Any], note: str, answers: list | None = None) -> None:
+def write_apply_md(
+    folder: Path, url: str, vacancy: dict[str, Any], note: str, answers: list | None = None
+) -> None:
     """Сводка в папке пакета. Ответы на открытые вопросы лежат только здесь, на сервер не уходят."""
     text = (
         f"# {vacancy.get('title')}\n\n"
         f"- Компания: {vacancy.get('company') or 'не указана'}\n"
         f"- Вакансия в боте: {vacancy.get('slug')}\n"
-        f"- Страница отклика: {job['url']}\n"
-        f"- Агент в Chrome {date.today().isoformat()}: заполняет, отправляет владелец.\n\n"
+        f"- Страница отклика: {url}\n\n"
         f"{note}\n"
     )
     if answers:
@@ -354,71 +387,245 @@ def write_apply_md(folder: Path, job: dict[str, Any], vacancy: dict[str, Any], n
     (folder / "APPLY.md").write_text(text, encoding="utf-8")
 
 
+# ---------- пакеты в папке откликов ----------
+
+
+def find_package(cfg: WorkerConfig, slug: str, version: int | None = None) -> tuple[Path, Path, str] | None:
+    """Папка, PDF и текст письма последнего пакета по вакансии; None, если его нет. version — искать
+    только её."""
+    found = []
+    for path in cfg.applications_dir.glob(f"applications_*/*/{MANIFEST}"):
+        try:
+            m = json.loads(path.read_text(encoding="utf-8"))
+            if m["slug"] != slug or (version is not None and m["version"] != version):
+                continue
+            pdf, letter = path.parent / m["pdf"], path.parent / "letter.md"
+            if pdf.is_file() and letter.is_file():
+                found.append((m["saved_at"], path.parent, pdf, letter))
+        except (OSError, ValueError, KeyError, TypeError):
+            log.warning("Не прочитан %s", path)
+    if not found:
+        return None
+    _, folder, pdf, letter = max(found)
+    return folder, pdf, letter.read_text(encoding="utf-8")
+
+
+def store_package(
+    cfg: WorkerConfig, vacancy: dict[str, Any], version: int | None, url: str, pdf: str, write: Callable[[Path], None]
+) -> Path:
+    """Новая папка пакета в общей папке откликов. Прежние папки не трогаем: там могут быть ручные правки,
+    поэтому следующая версия получает суффикс _2, _3. Папка появляется целиком: недописанная живёт под
+    временным именем."""
+    target = package_dir(cfg, vacancy)
+    part = target.with_name(f".{target.name}.part")
+    shutil.rmtree(part, ignore_errors=True)
+    write(part)
+    write_apply_md(part, url, vacancy, "Резюме и письмо готовы. Форма ещё не заполнена.")
+    manifest = {
+        "slug": vacancy["slug"], "version": version, "pdf": pdf,
+        "saved_at": datetime.now().astimezone().isoformat(),
+    }
+    (part / MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    folder, n = target, 1
+    while folder.exists():
+        n += 1
+        folder = target.with_name(f"{target.name}_{n}")
+    part.rename(folder)
+    return folder
+
+
+# ---------- состояние Mac ----------
+
+
+def _output(*cmd: str) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def fully_awake() -> bool:
+    """Mac включён, а не проснулся на несколько секунд с закрытой крышкой: в таком пробуждении нет
+    графики. Не удалось узнать — считаем, что включён."""
+    done = _output("pmset", "-g", "systemstate")
+    m = re.search(r"Current System Capabilities are:(.*)", done.stdout) if done else None
+    return m is None or "Graphics" in m[1]
+
+
+def chrome_running() -> bool:
+    done = _output("pgrep", "-x", "Google Chrome")
+    return done is None or done.returncode != 1  # 1: процесса нет; другие коды: pgrep сам не сработал
+
+
+@contextmanager
+def keep_awake() -> Iterator[None]:
+    """Пока форма заполняется, Mac не засыпает от бездействия. Закрытие крышки это не отменяет."""
+    try:
+        proc = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+    except OSError:
+        proc = None
+    try:
+        yield
+    finally:
+        if proc:
+            proc.terminate()
+            proc.wait()
+
+
 class Tunnel:
     """SSH-туннель к сервису на сервере: API Chrome наружу не выставлен."""
 
     def __init__(self, cfg: WorkerConfig):
         self.cfg = cfg
         self.proc: subprocess.Popen | None = None
+        self.suspended = suspended_sec()
 
-    def ensure(self) -> None:
+    async def ensure(self) -> None:
+        """Поднимает туннель и ждёт, пока он начнёт принимать соединения. После сна Mac прежний процесс
+        ssh ещё жив, а соединение уже нет: такой туннель заменяем сразу."""
+        now = suspended_sec()
+        if now - self.suspended > SLEEP_GAP_SEC:
+            self.close()
+        self.suspended = now
         if self.proc and self.proc.poll() is None:
             return
         self.proc = subprocess.Popen(
             [
-                "ssh", "-N", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30",
-                "-o", "BatchMode=yes",
+                "ssh", "-N", "-o", "ExitOnForwardFailure=yes", "-o", "ConnectTimeout=10",
+                "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-o", "BatchMode=yes",
                 "-L", f"127.0.0.1:{self.cfg.local_port}:127.0.0.1:{self.cfg.remote_port}", self.cfg.ssh_host,
             ],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
         )
+        deadline = time.monotonic() + TUNNEL_UP_SEC
+        while self.proc.poll() is None and time.monotonic() < deadline:
+            try:
+                _, writer = await asyncio.open_connection("127.0.0.1", self.cfg.local_port)
+            except OSError:
+                await asyncio.sleep(0.5)
+                continue
+            writer.close()
+            return
+        self.close()
+        raise httpx.ConnectError("SSH-туннель не поднялся")
 
     def close(self) -> None:
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
+            self.proc.wait()
+        self.proc = None
 
 
 class Worker:
     def __init__(self, cfg: WorkerConfig, http: httpx.AsyncClient | None = None, tunnel: Tunnel | None = None):
         self.cfg = cfg
         self.http = http or httpx.AsyncClient(
-            base_url=cfg.server, timeout=30, headers={"Authorization": f"Bearer {cfg.token}"}
+            base_url=cfg.server, timeout=30, headers={"Authorization": f"Bearer {cfg.token}"},
+            limits=httpx.Limits(max_keepalive_connections=0),  # туннель под соединением может смениться
         )
         self.tunnel = tunnel
+        self.outbox = STATE_DIR / "outbox"
+        self.paused_until = 0.0  # настенные часы: лимит сбрасывается и пока Mac спит
+        self.warned = False  # о лимите или входе уже написали, до следующей удачи молчим
+        self.unsaved: dict[tuple[str, int], int] = {}  # пакеты, которые не сохранились: сколько раз
+
+    async def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        if self.tunnel:
+            await self.tunnel.ensure()
+        try:
+            resp = await self.http.post(path, json=body)
+        except httpx.TransportError:
+            if self.tunnel:
+                self.tunnel.close()  # следующий запрос поднимет новый
+            raise
+        resp.raise_for_status()
+        return resp.json()
 
     async def claim(self) -> dict[str, Any] | None:
-        resp = await self.http.post("/chrome/jobs/claim")
-        resp.raise_for_status()
-        data = resp.json()
+        data = await self.post("/chrome/jobs/claim", {"packages": True})
         return data if data.get("job") else None
 
-    async def report(self, job_id: int, status: str, note: str | None = None) -> None:
-        """Статус на сервер. Значения профиля вырезаются. Итог (filled, failed) повторяется, пока туннель
-        не поднимется: иначе запрос повиснет, а владелец не узнает результат."""
+    # --- статусы ---
+
+    async def report(self, job_id: int, status: str, note: str | None = None, counted: bool = True) -> None:
+        """Статус на сервер. Значения профиля вырезаются. Итог (filled, failed, requeue) сначала ложится на
+        диск и уходит, как только сервер ответит: его не теряет ни сон, ни перезагрузка Mac."""
         if note is not None:
             note = redact(note, self.cfg.profile)
-        attempts = REPORT_ATTEMPTS if status in ("filled", "failed") else 1
-        for attempt in range(attempts):
-            if self.tunnel:
-                self.tunnel.ensure()
-            try:
-                resp = await self.http.post(f"/chrome/jobs/{job_id}/status", json={"status": status, "note": note})
-                resp.raise_for_status()
-                return
-            except httpx.HTTPError as e:
-                log.warning("Не удалось сообщить статус %s запроса %s: %s", status, job_id, e)
-                if attempt + 1 < attempts:
-                    await asyncio.sleep(self.cfg.poll_sec)
+        body = {"status": status, "note": note}
+        if status == "requeue":
+            body["counted"] = counted
+        try:
+            if status in ("filled", "failed", "requeue"):
+                self.outbox.mkdir(mode=0o700, parents=True, exist_ok=True)
+                (self.outbox / f"{job_id}.json").write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+                await self.flush_outbox()
+            else:
+                await self.post(f"/chrome/jobs/{job_id}/status", body)
+        except httpx.HTTPError as e:
+            log.warning("Не удалось сообщить статус %s запроса %s: %s", status, job_id, e)
 
-    async def build_package(self, vacancy: dict[str, Any]) -> tuple[Path, Path, str]:
+    async def flush_outbox(self) -> None:
+        for path in sorted(self.outbox.glob("*.json")):
+            try:
+                body = json.loads(path.read_text(encoding="utf-8"))
+                await self.post(f"/chrome/jobs/{path.stem}/status", body)
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code not in (404, 422):
+                    raise
+                if body["status"] == "requeue" and e.response.status_code == 422:
+                    # Сервис старой версии: в очередь не вернёт, пусть нажмут снова.
+                    note = "Mac не довёл отклик до конца (сон или лимит Claude). Нажмите кнопку ещё раз позже"
+                    await self.post(f"/chrome/jobs/{path.stem}/status", {"status": "failed", "note": note})
+                log.error("Сервер не принял итог запроса %s: %s", path.stem, e)  # повтор не поможет
+            except ValueError:
+                log.error("Итог запроса %s не прочитан, пропускаю", path.stem)
+            path.unlink()
+
+    # --- пакеты ---
+
+    async def fetch_packages(self) -> None:
+        """Готовые пакеты с сервера в папку откликов. Уже сохранённый только подтверждаем."""
+        while True:
+            try:
+                data = await self.post("/chrome/packages/next", {})
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code == 404:  # сервис ещё старой версии
+                    return
+                raise
+            package = data.get("package")
+            if not package:
+                return
+            slug, version = package["slug"], package["version"]
+            done = {"slug": slug, "version": version}
+            try:
+                if find_package(self.cfg, slug, version) is None:
+                    files = {name: base64.b64decode(text) for name, text in package["files"].items()}
+                    folder = store_package(
+                        self.cfg, data["vacancy"], version, data["url"], package["filename"],
+                        lambda path: save_files(path, files),
+                    )
+                    log.info("Пакет %s v%s сохранён: %s", slug, version, folder.name)
+            except (OSError, ValueError) as e:
+                # Сервер отдаёт пакеты по одному и держит запрос на отклик, пока пакет не доехал: после
+                # нескольких неудач отказываемся от него, чтобы не стояло всё остальное.
+                log.exception("Пакет %s v%s не сохранён", slug, version)
+                tries = self.unsaved[slug, version] = self.unsaved.get((slug, version), 0) + 1
+                if tries < SAVE_ATTEMPTS:
+                    return
+                done["error"] = f"{type(e).__name__}, подробности в журнале Mac"
+            await self.post("/chrome/packages/delivered", done)
+
+    async def build_package(self, job: dict[str, Any], vacancy: dict[str, Any]) -> tuple[Path, Path, str]:
+        """Запасной путь: готового пакета нет (сборка на сервере не удалась или выключена)."""
         p = self.cfg.profile
         contacts = Contacts(
             email=p["email"], linkedin=p["linkedin"], telegram=p.get("telegram") or "", location_line=""
         )
         builder = PackageBuilder(
             self.cfg.knowledge_dir, self.cfg.map_model, self.cfg.gen_model, self.cfg.check_model, contacts,
-            client=ClaudeCodeClient(),
+            client=ClaudeCodeClient(after_sleep=BUILD_AFTER_SLEEP_SEC),
         )
         v = replace(
             vacancy_from_detail(vacancy["detail"]),
@@ -427,8 +634,10 @@ class Worker:
             source=vacancy.get("source") or "hirify",
         )
         built, _ = await builder.build(v)
-        folder = package_dir(self.cfg, vacancy)
-        write_files(folder, built, builder.fb, contacts)
+        folder = store_package(
+            self.cfg, vacancy, None, job["url"], built.filename,
+            lambda path: write_files(path, built, builder.fb, contacts),
+        )
         return folder, folder / built.filename, built.letter_text
 
     async def fill(self, job: dict[str, Any], vacancy: dict[str, Any], folder: Path, pdf: Path, letter: str) -> dict:
@@ -440,13 +649,12 @@ class Worker:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=child_env(),  # без ключа API: только подписка
+            # Без ключа API и без токена `setup-token`: расширение Chrome работает только с обычным входом.
+            env={k: v for k, v in child_env().items() if k != SUBSCRIPTION_TOKEN},
         )
         try:
-            out, err = await asyncio.wait_for(proc.communicate(prompt.encode("utf-8")), FILL_TIMEOUT_SEC)
+            out, err = await communicate(proc, prompt.encode("utf-8"), FILL_TIMEOUT_SEC, FILL_AFTER_SLEEP_SEC)
         except TimeoutError:
-            proc.kill()
-            await proc.wait()
             raise ClaudeCodeError(f"заполнение не уложилось в {FILL_TIMEOUT_SEC // 60} мин") from None
         if not out.strip():
             log.warning("claude -p --chrome: код %s, %s", proc.returncode, err.decode(errors="replace")[:500])
@@ -461,24 +669,70 @@ class Worker:
     async def process(self, item: dict[str, Any]) -> None:
         job, vacancy = item["job"], item["vacancy"]
         log.info("Запрос %s: %s", job["id"], vacancy.get("title"))
+        suspended = suspended_sec()
+
+        def slept() -> bool:
+            return suspended_sec() - suspended > SLEEP_GAP_SEC
+
         try:
-            await self.report(job["id"], "building")
-            folder, pdf, letter = await self.build_package(vacancy)
-            await self.report(job["id"], "filling", f"Пакет собран: {folder.name}")
-            result = await self.fill(job, vacancy, folder, pdf, letter)
-            write_apply_md(folder, job, vacancy, render_note(result, folder), result.get("answers"))
+            with keep_awake():
+                package = find_package(self.cfg, job["slug"])
+                if package is None:
+                    await self.report(job["id"], "building")
+                    package = await self.build_package(job, vacancy)
+                folder, pdf, letter = package
+                await self.report(job["id"], "filling", f"Пакет: {folder.name}")
+                result = await self.fill(job, vacancy, folder, pdf, letter)
+            write_apply_md(
+                folder, job["url"], vacancy,
+                f"Агент в Chrome {date.today().isoformat()}: заполняет, отправляет владелец.\n\n{render_note(result, folder)}",
+                result.get("answers"),
+            )
             note = short_note(result)
+        except ClaudeCodeLimitError as e:
+            log.warning("Запрос %s ждёт: %s", job["id"], e)
+            await self.report(job["id"], "requeue", self.pause(e), counted=False)
+            return
+        except ClaudeCodeBusyError as e:
+            log.warning("Запрос %s: Claude перегружен, повторю: %s", job["id"], e)
+            self.paused_until = time.time() + BUSY_RETRY_SEC
+            await self.report(job["id"], "requeue")
+            return
         except Exception as e:  # noqa: BLE001: любой сбой доходит до бота, запрос не виснет
             log.exception("Запрос %s не выполнен", job["id"])
-            await self.report(job["id"], "failed", failure_note(e))
+            if isinstance(e, ClaudeCodeSleepError) or slept():
+                await self.report(job["id"], "requeue")
+            else:
+                await self.report(job["id"], "failed", failure_note(e))
+            return
+        self.warned = False
+        if result.get("outcome") == "blocked" and slept():  # страница могла не открыться из-за сна
+            await self.report(job["id"], "requeue")
             return
         status = "filled" if result.get("outcome") == "filled" else "failed"
         await self.report(job["id"], status, note)
 
+    def pause(self, e: ClaudeCodeLimitError) -> str | None:
+        """Останавливает заполнение форм до сброса лимита или входа. Возвращает текст для бота, один раз."""
+        if isinstance(e, ClaudeCodeLoginError):
+            sec, text = LOGIN_RETRY_SEC, "Claude Code на Mac не вошёл в подписку: в терминале `claude auth login`"
+        else:
+            sec, until = limit_pause(str(e))
+            text = "Лимит подписки Claude" + (f", продолжу после {until}" if until else ", продолжу после сброса")
+        self.paused_until = time.time() + sec
+        if self.warned:
+            return None
+        self.warned = True
+        return text
+
     async def run_once(self) -> bool:
-        """Один запрос из очереди. True, если был запрос."""
-        if self.tunnel:
-            self.tunnel.ensure()
+        """Итоги, пакеты и один запрос из очереди. True, если был запрос."""
+        if not fully_awake():
+            return False
+        await self.flush_outbox()  # до claim: сервер вернул бы в очередь уже сделанный запрос
+        await self.fetch_packages()
+        if time.time() < self.paused_until or not chrome_running():
+            return False
         item = await self.claim()
         if item is None:
             return False
@@ -503,17 +757,26 @@ class Worker:
             self.tunnel.close()
 
 
+@contextmanager
+def single_instance() -> Iterator[None]:
+    """Сервер считает, что воркер один: второй вернул бы в очередь запрос, который делает первый."""
+    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(STATE_DIR / "lock", "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise SystemExit("Воркер Chrome уже запущен") from None
+        yield
+
+
 async def run(path: Path, once: bool = False) -> None:
     cfg = load_config(path)
-    tunnel = Tunnel(cfg)
-    worker = Worker(cfg, tunnel=tunnel)
-    try:
-        if once:
-            tunnel.ensure()
-            await asyncio.sleep(2)  # туннелю нужно время подняться
-            if not await worker.run_once():
-                print("Очередь пуста")
-        else:
-            await worker.run_forever()
-    finally:
-        await worker.aclose()
+    with single_instance():
+        worker = Worker(cfg, tunnel=Tunnel(cfg))
+        try:
+            if not once:
+                await worker.run_forever()
+            elif not await worker.run_once():
+                print("Запросов нет" if chrome_running() else "Chrome закрыт: запросы подождут")
+        finally:
+            await worker.aclose()

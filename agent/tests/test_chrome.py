@@ -2,10 +2,15 @@
 
 Поломки, которые ловим: кнопка у вакансий hh.ru (туда владелец откликается сам); API отдаёт
 вакансию без токена; повторное нажатие ставит второй запрос; итог Mac не доходит до бота; агент в
-Chrome получает задание без запрета отправки; личные данные уходят на сервер.
+Chrome получает задание без запрета отправки; личные данные уходят на сервер; Mac с закрытой крышкой
+берёт запрос и засыпает, очередь за ним встаёт; резюме для формы собирается второй раз, хотя готово.
 """
 
+import asyncio
+import base64
 import json
+import time
+from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
 
@@ -21,6 +26,23 @@ from test_bot import OWNER, SLUG, VID, FakeHirify, Harness, events, h, hirify, s
 from test_service import db, detail  # noqa: F401 (db: фикстура)
 
 TOKEN = "s3cret-token"
+REAL_FULLY_AWAKE, REAL_CHROME_RUNNING = cw.fully_awake, cw.chrome_running
+
+
+@pytest.fixture(autouse=True)
+def mac(monkeypatch, tmp_path):
+    """Mac включён, Chrome открыт; состояние воркера в tmp. Тест меняет поля, чтобы «закрыть крышку»."""
+    from types import SimpleNamespace
+
+    state = SimpleNamespace(awake=True, chrome=True, suspended=0.0)
+    monkeypatch.setattr(cw, "fully_awake", lambda: state.awake)
+    monkeypatch.setattr(cw, "chrome_running", lambda: state.chrome)
+    monkeypatch.setattr(cw, "suspended_sec", lambda: state.suspended)
+    monkeypatch.setattr(cw, "keep_awake", nullcontext)
+    monkeypatch.setattr(cw, "STATE_DIR", tmp_path / "state")
+    return state
+
+
 FORM = "https://jobs.example.com/apply/123"
 
 
@@ -107,17 +129,6 @@ async def test_request_is_idempotent_while_active_and_claim_takes_oldest(db):
     assert new3
 
 
-async def test_job_silent_for_an_hour_fails_and_press_queues_again(db):
-    await shown(db)
-    job_id, _ = await db.chrome_request(SLUG, FORM)
-    await db.chrome_claim()
-    await db.chrome_update(job_id, "filling")
-    assert (await db.chrome_request(SLUG, FORM))[1] is False  # ещё работает
-    await db.conn.execute("UPDATE chrome_jobs SET updated_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (job_id,))
-    new_id, new = await db.chrome_request(SLUG, FORM)
-    assert new and new_id != job_id and (await db.chrome_job(job_id))["status"] == "failed"
-
-
 async def test_requested_job_waits_for_mac_however_long(db):
     await shown(db)
     job_id, _ = await db.chrome_request(SLUG, FORM)
@@ -125,13 +136,45 @@ async def test_requested_job_waits_for_mac_however_long(db):
     assert await db.chrome_request(SLUG, FORM) == (job_id, False)
 
 
-async def test_stale_claim_returns_to_queue(db):
+async def test_job_abandoned_by_mac_returns_to_queue_and_fails_after_five_tries(db):
     await shown(db)
     job_id, _ = await db.chrome_request(SLUG, FORM)
+    for _ in range(4):
+        assert (await db.chrome_claim())["id"] == job_id
+        assert await db.chrome_recover() == []
+        assert (await db.chrome_job(job_id))["status"] == "requested"
     await db.chrome_claim()
-    await db.conn.execute("UPDATE chrome_jobs SET updated_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (job_id,))
-    await db.chrome_requeue_stale()
-    assert (await db.chrome_job(job_id))["status"] == "requested"
+    assert [j["id"] for j in await db.chrome_recover()] == [job_id]
+    assert (await db.chrome_job(job_id))["status"] == "failed"
+
+
+async def test_limit_on_mac_does_not_spend_tries(db):
+    await shown(db)
+    job_id, _ = await db.chrome_request(SLUG, FORM)
+    for _ in range(8):
+        await db.chrome_claim()
+        assert await db.chrome_requeue(job_id, counted=False) == "requested"
+
+
+async def test_claim_waits_for_package_build_and_delivery(db):
+    await shown(db)
+    await db.chrome_request(SLUG, FORM)
+    version = await db.create_package(SLUG)
+    assert await db.chrome_claim() is None and await db.chrome_claim(packages=True) is None
+    await db.set_package(SLUG, version, status="ready", path="x")
+    assert await db.chrome_claim(packages=True) is None  # готов, но ещё не на Mac
+    await db.mark_delivered(SLUG, version)
+    assert (await db.chrome_claim(packages=True))["slug"] == SLUG
+
+
+async def test_claim_does_not_wait_for_failed_package_or_old_worker(db):
+    await shown(db)
+    await db.chrome_request(SLUG, FORM)
+    await db.set_package(SLUG, await db.create_package(SLUG), status="failed")
+    assert await db.chrome_claim(packages=True)  # сборка не удалась: соберёт Mac
+    await db.chrome_recover()
+    await db.set_package(SLUG, await db.create_package(SLUG), status="ready", path="x")
+    assert await db.chrome_claim()  # прежний воркер пакеты не забирает и ждать их не может
 
 
 # ---------- API для Mac ----------
@@ -169,6 +212,7 @@ async def test_claim_gives_job_and_vacancy_then_empty(db, api):
     assert data["job"]["url"] == FORM
     assert data["vacancy"]["slug"] == SLUG and data["vacancy"]["detail"]["description"]
     assert "must_haves" in data["vacancy"]["assessment"]
+    await db.chrome_update(1, "filled")
     assert (await api.post("/chrome/jobs/claim", headers=AUTH)).json() == {"job": None}
     assert ("chrome_claimed", SLUG) in [e[:2] for e in await events(db)]
 
@@ -191,6 +235,95 @@ async def test_status_rejects_unknown_status_and_job(db, api):
     assert (await api.post("/chrome/jobs/999/status", headers=AUTH, json={"status": "failed"})).status_code == 404
 
 
+async def test_repeated_final_status_does_not_notify_twice(db, api):
+    # Ответ сервера потерялся в туннеле: Mac пришлёт итог ещё раз.
+    await shown(db, detail=detail(contact=contact(FORM)))
+    job_id, _ = await db.chrome_request(SLUG, FORM)
+    await db.chrome_claim()
+    for _ in range(2):
+        r = await api.post(f"/chrome/jobs/{job_id}/status", headers=AUTH, json={"status": "filled", "note": "ok"})
+        assert r.status_code == 200
+    assert api.sent == [(SLUG, "filled", "ok")]
+    # Запоздалый промежуточный статус не оживляет законченный запрос.
+    await api.post(f"/chrome/jobs/{job_id}/status", headers=AUTH, json={"status": "filling"})
+    assert (await db.chrome_job(job_id))["status"] == "filled"
+
+
+async def test_claim_returns_job_lost_by_mac_then_gives_up_with_message(db, api):
+    await shown(db, detail=detail(contact=contact(FORM)))
+    job_id, _ = await db.chrome_request(SLUG, FORM)
+    for _ in range(5):  # Mac перезагружали посреди работы: тот же запрос выдаётся снова
+        assert (await api.post("/chrome/jobs/claim", headers=AUTH)).json()["job"]["id"] == job_id
+    assert api.sent == []
+    assert (await api.post("/chrome/jobs/claim", headers=AUTH)).json() == {"job": None}
+    ((slug, status, note),) = api.sent
+    assert (slug, status) == (SLUG, "failed") and "ещё раз" in note
+    assert (await db.chrome_request(SLUG, FORM))[1]  # нажатие ставит новый
+
+
+async def test_requeue_notifies_only_with_reason(db, api):
+    await shown(db, detail=detail(contact=contact(FORM)))
+    job_id, _ = await db.chrome_request(SLUG, FORM)
+    await db.chrome_claim()
+    url = f"/chrome/jobs/{job_id}/status"
+    await api.post(url, headers=AUTH, json={"status": "requeue"})
+    assert api.sent == [] and (await db.chrome_job(job_id))["status"] == "requested"
+    await db.chrome_claim()
+    await api.post(url, headers=AUTH, json={"status": "requeue", "counted": False, "note": "лимит до 15:10"})
+    assert api.sent == [(SLUG, "requested", "лимит до 15:10")]
+    assert (await db.chrome_job(job_id))["attempts"] == 1
+
+
+async def test_packages_api_needs_token(db, api):
+    assert (await api.post("/chrome/packages/next")).status_code == 401
+    r = await api.post("/chrome/packages/delivered", json={"slug": SLUG, "version": 1})
+    assert r.status_code == 401
+
+
+def package_on_server(path, pdf=b"%PDF-1"):
+    path.mkdir(parents=True)
+    (path / "check.json").write_text(json.dumps({"filename": "cv.pdf"}))
+    (path / "cv.pdf").write_bytes(pdf)
+    for name in ("resume.md", "letter.md", "experience_map.md"):
+        (path / name).write_text(name)
+    return path
+
+
+async def test_package_goes_to_mac_once_with_files_and_form_link(db, api, tmp_path):
+    await shown(db, detail=detail(contact=contact(FORM), company="Acme"))
+    version = await db.create_package(SLUG)
+    assert (await api.post("/chrome/packages/next", headers=AUTH)).json() == {"package": None}  # ещё собирается
+    await db.set_package(SLUG, version, status="ready", path=str(package_on_server(tmp_path / "v1")))
+    data = (await api.post("/chrome/packages/next", headers=AUTH)).json()
+    p = data["package"]
+    assert (p["slug"], p["version"], p["filename"]) == (SLUG, version, "cv.pdf")
+    assert base64.b64decode(p["files"]["cv.pdf"]) == b"%PDF-1" and "letter.md" in p["files"]
+    assert "check.json" not in p["files"]
+    assert data["url"] == FORM and data["vacancy"]["slug"] == SLUG
+    # Без подтверждения пакет остаётся в очереди: ответ мог не дойти.
+    assert (await api.post("/chrome/packages/next", headers=AUTH)).json()["package"]["version"] == version
+    await api.post("/chrome/packages/delivered", headers=AUTH, json={"slug": SLUG, "version": version})
+    assert (await api.post("/chrome/packages/next", headers=AUTH)).json() == {"package": None}
+
+
+async def test_package_mac_could_not_save_is_reported_and_frees_the_job(db, api, tmp_path):
+    await shown(db, detail=detail(contact=contact(FORM)))
+    await db.chrome_request(SLUG, FORM)
+    await db.set_package(SLUG, await db.create_package(SLUG), status="ready", path=str(package_on_server(tmp_path / "v1")))
+    body = {"slug": SLUG, "version": 1, "error": "OSError"}
+    await api.post("/chrome/packages/delivered", headers=AUTH, json=body)
+    assert api.sent == [(SLUG, "unsaved", "OSError")]
+    assert (await api.post("/chrome/jobs/claim", headers=AUTH, json={"packages": True})).json()["job"]
+
+
+async def test_package_without_files_does_not_block_the_queue(db, api, tmp_path):
+    await shown(db, detail=detail(contact=contact(FORM)))
+    await db.chrome_request(SLUG, FORM)
+    await db.set_package(SLUG, await db.create_package(SLUG), status="ready", path=str(tmp_path / "gone"))
+    assert (await api.post("/chrome/packages/next", headers=AUTH)).json() == {"package": None}
+    assert (await api.post("/chrome/jobs/claim", headers=AUTH, json={"packages": True})).json()["job"]
+
+
 async def test_payload_has_no_private_service_fields(db):
     v = await shown(db, detail=detail(contact=contact(FORM)), tg_message_id=5)
     p = vacancy_payload(v)
@@ -205,6 +338,8 @@ def test_render_result_escapes_note():
     text = render_result(v, {"status": "filled", "note": "<b>x</b>"})
     assert "&lt;AI&gt;" in text and "&lt;b&gt;" in text and len(text.splitlines()) == 2
     assert render_result(v, {"status": "failed", "note": None}) == "🌐 Не получилось: «PM &lt;AI&gt;»"
+    assert render_result(v, {"status": "requested", "note": "лимит"}).startswith("⏳ Отклик ждёт в очереди")
+    assert render_result(v, {"status": "unsaved", "note": "OSError"}).startswith("📁 Резюме не сохранилось")
 
 
 # ---------- кнопка в боте ----------
@@ -233,6 +368,24 @@ async def test_press_with_form_link_queues_once(db, ch):
     assert "Уже в очереди" in ch.answer.text
     assert [e[0] for e in await events(db)] == ["chrome_requested"]
     assert ch.hirify.calls == []  # контакт уже был, лимит не тратится
+
+
+async def test_press_starts_resume_build_before_queueing(db):
+    # Пакет собирается на сервере сразу, Mac для этого не нужен. Строка пакета появляется раньше
+    # запроса: иначе Mac успел бы забрать запрос без резюме и собрал бы своё.
+    seen = []
+
+    class Runner:
+        async def prepare(self, v):
+            seen.append((v.slug, await db.chrome_claim()))
+
+    harness = Harness(db, FakeHirify())
+    harness.dp = make_dispatcher(db, harness.hirify, OWNER, Runner(), chrome_button=True)
+    await shown(db, detail=detail(contact=contact(FORM)))
+    await harness.press(f"cr:{VID}")
+    assert seen == [(SLUG, None)]
+    assert "Mac и Chrome открыты" in harness.answer.text
+    assert (await db.chrome_claim())["slug"] == SLUG
 
 
 async def test_press_reveals_contact_and_refuses_telegram_only(db, ch):
@@ -352,9 +505,10 @@ def test_load_config_requires_token_and_profile_and_tightens_mode(tmp_path):
 class FakeWorker(cw.Worker):
     def __init__(self, cfg, http, result=None, error=None):
         super().__init__(cfg, http=http)
-        self.result, self.error = result, error
+        self.result, self.error, self.built, self.filled_with = result, error, False, None
 
-    async def build_package(self, vacancy):
+    async def build_package(self, job, vacancy):
+        self.built = True
         folder = self.cfg.applications_dir / "pkg"
         folder.mkdir(parents=True, exist_ok=True)
         if self.error:
@@ -362,15 +516,32 @@ class FakeWorker(cw.Worker):
         return folder, folder / "cv.pdf", "letter"
 
     async def fill(self, job, vacancy, folder, pdf, letter):
-        return self.result
+        self.filled_with = (folder, pdf, letter)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result() if callable(self.result) else self.result
 
 
-def worker_http(reports, item):
+def worker_http(reports, item, packages=()):
+    """Сервер: claim отдаёт item, статусы складываются в reports, packages — пакеты, которых нет на Mac."""
+    packages = list(packages)
+
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == "Bearer t"
-        if request.url.path == "/chrome/jobs/claim":
+        body = json.loads(request.content)
+        path = request.url.path
+        if path == "/chrome/jobs/claim":
+            assert body == {"packages": True}
             return httpx.Response(200, json=item)
-        reports.append(json.loads(request.content))
+        if path == "/chrome/packages/next":
+            return httpx.Response(200, json=packages[0] if packages else {"package": None})
+        if path == "/chrome/packages/delivered":
+            done = packages.pop(0)["package"]
+            assert (body["slug"], body["version"]) == (done["slug"], done["version"])
+            if "error" in body:
+                reports.append(body)
+        else:
+            reports.append(body)
         return httpx.Response(200, json={"ok": True})
 
     return httpx.AsyncClient(
@@ -403,9 +574,9 @@ async def test_worker_reports_blocked_and_build_errors_as_failed(tmp_path):
     assert reports[-1]["status"] == "failed" and reports[-1]["note"].startswith("Нужен вход или капча")
 
     reports.clear()
-    err = cw.ClaudeCodeError("лимит подписки")
+    err = cw.ClaudeCodeError("claude не ответил")
     await FakeWorker(cfg, worker_http(reports, ITEM), error=err).run_once()
-    assert [r["status"] for r in reports] == ["building", "failed"] and "лимит" in reports[-1]["note"]
+    assert [r["status"] for r in reports] == ["building", "failed"] and "не ответил" in reports[-1]["note"]
 
 
 async def test_worker_with_empty_queue_does_nothing(tmp_path):
@@ -431,21 +602,333 @@ async def test_unexpected_error_still_reports_failed(tmp_path):
     assert reports[-1] == {"status": "failed", "note": "Сбой на Mac: KeyError, подробности в журнале Mac"}
 
 
-async def test_final_report_retries_until_server_answers(tmp_path):
-    calls = []
+async def test_final_report_survives_dead_tunnel_and_goes_before_next_claim(tmp_path):
+    calls, down = [], True
 
     def handler(request):
-        if request.url.path.endswith("/status"):
-            calls.append(json.loads(request.content)["status"])
-            if len(calls) < 3:
-                raise httpx.ConnectError("tunnel down")
-        return httpx.Response(200, json={"ok": True})
+        if down:
+            raise httpx.ConnectError("tunnel down")
+        calls.append((request.url.path, json.loads(request.content).get("status")))
+        return httpx.Response(200, json={"job": None, "package": None})
 
-    cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path, poll_sec=0)
+    cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path)
+
+    def worker():
+        return cw.Worker(cfg, http=httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://w"))
+
+    await worker().report(1, "building")  # промежуточный статус не хранится
+    await worker().report(1, "filled", "ok")
+    with pytest.raises(httpx.ConnectError):
+        await worker().run_once()  # итог не ушёл: новый запрос не берём, сервер вернул бы прежний в очередь
+    down = False
+    w = worker()  # воркер перезапущен: итог лежит на диске
+    await w.run_once()
+    await w.run_once()
+    assert calls[0] == ("/chrome/jobs/1/status", "filled")
+    assert [c for c in calls if c[1]] == [("/chrome/jobs/1/status", "filled")]
+
+
+async def test_report_refused_by_server_is_not_repeated_forever(tmp_path):
+    def handler(request):
+        return httpx.Response(404 if request.url.path.endswith("/status") else 200, json={"job": None})
+
+    cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path)
     w = cw.Worker(cfg, http=httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://w"))
-    await w.report(1, "building")
-    await w.report(1, "filled", "ok")
-    assert calls == ["building", "filled", "filled"]
+    await w.report(7, "failed", "x")
+    assert list(w.outbox.glob("*")) == []
+
+
+# ---------- воркер: крышка, Chrome, лимит, сон ----------
+
+
+def make_worker(tmp_path, reports, packages=(), **kw):
+    cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path / "apps")
+    return FakeWorker(cfg, worker_http(reports, ITEM, packages), **kw)
+
+
+FILLED = {"outcome": "filled", "filled_fields": [], "left_for_owner": [], "note": ""}
+
+
+async def test_closed_lid_takes_nothing_from_server(tmp_path, mac):
+    # 12.12: Mac проснулся на 11 секунд с закрытой крышкой, взял запрос и спал с ним 7,5 часа.
+    mac.awake = False
+
+    def handler(request):
+        raise AssertionError("с закрытой крышкой к серверу не ходим")
+
+    cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path)
+    w = cw.Worker(cfg, http=httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://w"))
+    assert await w.run_once() is False
+
+
+async def test_closed_chrome_still_gets_packages_but_not_jobs(tmp_path, mac):
+    mac.chrome = False
+    reports = []
+    w = make_worker(tmp_path, reports, [server_package()], result=FILLED)
+    assert await w.run_once() is False
+    assert reports == [] and cw.find_package(w.cfg, SLUG)
+
+
+async def test_limit_returns_job_to_queue_and_pauses_until_reset(tmp_path):
+    reports = []
+    w = make_worker(tmp_path, reports, result=cw.ClaudeCodeLimitError("You've hit your 5-hour limit"))
+    assert await w.run_once()
+    assert (reports[-1]["status"], reports[-1]["counted"]) == ("requeue", False)
+    assert "Лимит подписки Claude" in reports[-1]["note"]
+    assert await w.run_once() is False  # до сброса запросы не берём
+    w.paused_until = 0
+    await w.run_once()
+    assert reports[-1]["status"] == "requeue" and reports[-1]["note"] is None  # о том же второй раз не пишем
+
+
+async def test_login_error_names_the_fix(tmp_path):
+    reports = []
+    w = make_worker(tmp_path, reports, result=cw.ClaudeCodeLoginError("Please log in"))
+    await w.run_once()
+    assert reports[-1]["status"] == "requeue" and "claude auth login" in reports[-1]["note"]
+    assert 0 < w.paused_until - time.time() <= cw.LOGIN_RETRY_SEC
+
+
+async def test_failure_after_sleep_returns_job_to_queue(tmp_path, mac):
+    reports = []
+
+    def lid_closed():
+        mac.suspended += 3600
+        raise cw.ClaudeCodeError("claude -p завершился с кодом 1")
+
+    await make_worker(tmp_path, reports, result=lid_closed).run_once()
+    assert reports[-1] == {"status": "requeue", "note": None, "counted": True}
+
+
+async def test_page_blocked_after_sleep_is_tried_again(tmp_path, mac):
+    reports = []
+
+    def lid_closed():
+        mac.suspended += 3600
+        return {**FILLED, "outcome": "blocked"}
+
+    await make_worker(tmp_path, reports, result=lid_closed).run_once()
+    assert reports[-1]["status"] == "requeue"
+
+
+def test_dark_wake_is_told_from_real_one(monkeypatch):
+    from types import SimpleNamespace
+
+    out = {"value": ""}
+    monkeypatch.setattr(cw, "_output", lambda *cmd: SimpleNamespace(stdout=out["value"], returncode=1))
+    awake = REAL_FULLY_AWAKE
+    out["value"] = "Current System Capabilities are: CPU Graphics Audio Network \nCurrent Power State: 4\n"
+    assert awake()
+    out["value"] = "Current System Capabilities are: CPU Network \nCurrent Power State: 3\n"
+    assert not awake()
+    out["value"] = "что-то новое"
+    assert awake()  # не поняли ответ: работаем, а не молчим
+    assert not REAL_CHROME_RUNNING()
+
+
+def test_second_worker_does_not_start(tmp_path):
+    with cw.single_instance():
+        with pytest.raises(SystemExit):
+            with cw.single_instance():
+                pass
+    with cw.single_instance():
+        pass
+
+
+async def test_tunnel_is_replaced_after_sleep(monkeypatch, mac):
+    started = []
+
+    class Ssh:
+        def __init__(self, *a, **kw):
+            started.append(self)
+            self.code = None
+
+        def poll(self):
+            return self.code
+
+        def terminate(self):
+            self.code = -15
+
+        def wait(self):
+            return self.code
+
+    server = await asyncio.start_server(lambda r, w: w.close(), "127.0.0.1", 0)
+    monkeypatch.setattr(cw.subprocess, "Popen", Ssh)
+    cfg = cw.WorkerConfig(token="t", profile=PROFILE, local_port=server.sockets[0].getsockname()[1])
+    tunnel = cw.Tunnel(cfg)
+    await tunnel.ensure()
+    await tunnel.ensure()
+    assert len(started) == 1
+    mac.suspended += 3600
+    await tunnel.ensure()
+    assert len(started) == 2 and started[0].code == -15
+    server.close()
+
+
+async def test_tunnel_that_does_not_come_up_is_a_network_error(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(cw.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(poll=lambda: 255))
+    with pytest.raises(httpx.ConnectError):
+        await cw.Tunnel(cw.WorkerConfig(token="t", profile=PROFILE)).ensure()
+
+
+# ---------- воркер: готовые пакеты с сервера ----------
+
+
+def server_package(version=1, pdf=b"%PDF-1", filename="cv.pdf", letter="Dear team"):
+    files = {filename: pdf, "letter.md": letter.encode(), "resume.md": b"# CV", "experience_map.md": b"map"}
+    return {
+        "package": {
+            "slug": SLUG, "version": version, "filename": filename,
+            "files": {k: base64.b64encode(v).decode() for k, v in files.items()},
+        },
+        "vacancy": {"slug": SLUG, "title": "PM", "company": "Acme"},
+        "url": FORM,
+    }
+
+
+async def test_ready_package_is_saved_and_used_for_the_form(tmp_path):
+    reports = []
+    w = make_worker(tmp_path, reports, [server_package()], result=FILLED)
+    await w.run_once()
+    folder, pdf, letter = w.filled_with
+    assert not w.built  # второй раз резюме не собирается
+    assert folder == tmp_path / "apps" / f"applications_{date.today().isoformat()}" / "Acme_PM"
+    assert pdf.read_bytes() == b"%PDF-1" and letter == "Dear team"
+    assert {p.name for p in folder.iterdir()} == {
+        "cv.pdf", "letter.md", "resume.md", "experience_map.md", "APPLY.md", "package.json"
+    }
+    assert pdf.stat().st_mode & 0o077 == 0 and folder.stat().st_mode & 0o077 == 0
+    assert FORM in (folder / "APPLY.md").read_text()
+    assert [r["status"] for r in reports] == ["filling", "filled"]
+
+
+async def test_new_version_gets_its_own_folder_and_wins(tmp_path):
+    w = make_worker(tmp_path, [], [server_package()], result=FILLED)
+    await w.run_once()
+    first = w.filled_with[0]
+    (first / "letter.md").write_text("правка руками")
+    w = make_worker(tmp_path, [], [server_package(2, b"%PDF-2")], result=FILLED)
+    await w.run_once()
+    assert w.filled_with[0].name == "Acme_PM_2" and w.filled_with[1].read_bytes() == b"%PDF-2"
+    assert (first / "letter.md").read_text() == "правка руками"
+
+
+async def test_package_saved_before_lost_answer_is_not_duplicated(tmp_path):
+    for _ in range(2):  # сервер не получил подтверждение и прислал пакет ещё раз
+        w = make_worker(tmp_path, [], [server_package()], result=FILLED)
+        await w.fetch_packages()
+    assert len(list((tmp_path / "apps").glob("*/*"))) == 1
+
+
+async def test_package_that_cannot_be_saved_is_given_up_after_three_tries(tmp_path):
+    reports = []
+    w = make_worker(tmp_path, reports, [server_package(filename="../evil.pdf"), server_package(2)], result=FILLED)
+    for _ in range(2):
+        await w.fetch_packages()
+    assert reports == [] and cw.find_package(w.cfg, SLUG) is None
+    await w.fetch_packages()
+    assert reports == [{"slug": SLUG, "version": 1, "error": "ValueError, подробности в журнале Mac"}]
+    assert cw.find_package(w.cfg, SLUG, 2)  # следующий пакет доехал
+    assert list(tmp_path.rglob("evil.pdf")) == []
+
+
+async def test_full_disk_on_mac_does_not_stall_chrome_queue(db, api, tmp_path, monkeypatch):
+    # Сервер держит запрос, пока пакет не на Mac. Не сохранился: запрос идёт дальше, владелец знает.
+    await shown(db, detail=detail(contact=contact(FORM)))
+    await db.set_package(SLUG, await db.create_package(SLUG), status="ready", path=str(package_on_server(tmp_path / "v1")))
+    await db.chrome_request(SLUG, FORM)
+
+    def no_space(*args):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(cw, "store_package", no_space)
+    api.headers.update(AUTH)
+    w = FakeWorker(cw.WorkerConfig(token=TOKEN, profile=PROFILE, applications_dir=tmp_path / "apps"), api, result=FILLED)
+    results = [await w.run_once() for _ in range(3)]
+    assert results == [False, False, True]
+    assert [s[1] for s in api.sent] == ["unsaved", "filled"]
+
+
+async def test_overload_pauses_and_returns_job(tmp_path):
+    reports = []
+    w = make_worker(tmp_path, reports, result=cw.ClaudeCodeBusyError("Overloaded"))
+    await w.run_once()
+    assert reports[-1] == {"status": "requeue", "note": None, "counted": True}
+    assert await w.run_once() is False
+
+
+async def test_requeue_of_unknown_job_does_not_stick(tmp_path):
+    # База сервера восстановлена из старого снимка: запроса там нет, и это не должно остановить воркер.
+    def handler(request):
+        return httpx.Response(404 if request.url.path.endswith("/status") else 200, json={"job": None})
+
+    cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path)
+    w = cw.Worker(cfg, http=httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://w"))
+    await w.report(7, "requeue")
+    assert list(w.outbox.glob("*")) == [] and await w.run_once() is False
+
+
+async def test_requeue_to_server_of_previous_version_becomes_failed(tmp_path):
+    # Прежний сервис не знает requeue: запрос не должен остаться у него «в работе» навсегда.
+    seen = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        if request.url.path.endswith("/status"):
+            seen.append((body["status"], body["note"]))
+            return httpx.Response(422 if body["status"] == "requeue" else 200, json={})
+        return httpx.Response(200, json={"job": None})
+
+    cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path)
+    w = cw.Worker(cfg, http=httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://w"))
+    await w.report(3, "requeue")
+    assert seen[0] == ("requeue", None) and seen[1][0] == "failed" and "ещё раз" in seen[1][1]
+    assert list(w.outbox.glob("*")) == []
+
+
+async def test_without_package_mac_builds_its_own(tmp_path):
+    reports = []
+    w = make_worker(tmp_path, reports, result=FILLED)
+    await w.run_once()
+    assert w.built and [r["status"] for r in reports] == ["building", "filling", "filled"]
+
+
+async def test_whole_path_from_press_to_filled_form(db, api, tmp_path, mac):
+    """Воркер против настоящего API: кнопка → пакет собран сервером → Mac открыт → форма заполнена."""
+    await shown(db, detail=detail(contact=contact(FORM), company="Acme"))
+    version = await db.create_package(SLUG)
+    job_id, _ = await db.chrome_request(SLUG, FORM)
+    api.headers.update(AUTH)
+    cfg = cw.WorkerConfig(token=TOKEN, profile=PROFILE, applications_dir=tmp_path / "apps")
+    w = FakeWorker(cfg, api, result=FILLED)
+    assert await w.run_once() is False  # резюме ещё собирается
+    await db.set_package(SLUG, version, status="ready", path=str(package_on_server(tmp_path / "v1")))
+    mac.awake = False
+    assert await w.run_once() is False and (await db.chrome_job(job_id))["status"] == "requested"
+    mac.awake = True
+
+    w.result = cw.ClaudeCodeSleepError("Mac спал")
+    await w.run_once()
+    assert (await db.chrome_job(job_id))["status"] == "requested" and api.sent == []
+    w.result = FILLED
+    await w.run_once()
+    assert api.sent == [(SLUG, "filled", "Всё заполнено.")] and not w.built
+    assert w.filled_with[1].read_bytes() == b"%PDF-1"
+    assert await w.run_once() is False
+
+
+async def test_worker_lives_with_server_of_previous_version(tmp_path):
+    # Воркер запускается из рабочей папки и может обновиться раньше сервера.
+    def handler(request):
+        if request.url.path.startswith("/chrome/packages"):
+            return httpx.Response(404, json={"detail": "Not Found"})
+        return httpx.Response(200, json=ITEM if request.url.path.endswith("claim") else {"ok": True})
+
+    cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path)
+    w = FakeWorker(cfg, httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://w"), result=FILLED)
+    assert await w.run_once() and w.built
 
 
 async def test_submitted_by_site_is_reported_loudly(tmp_path):

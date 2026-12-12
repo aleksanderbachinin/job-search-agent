@@ -45,6 +45,8 @@ class Settings:
     # Пакет отклика: генерация резюме и письма, проверка смысла утверждений.
     package_model: str = "claude-opus-5-5"
     package_check_model: str = "claude-haiku-5-5"
+    # Задан — резюме и письма собирает `claude -p` по подписке (токен `claude setup-token`), а не API.
+    claude_oauth_token: str = ""
     # Без PACKAGES_DIR — рядом с базой: на сервере systemd разрешает запись только в папку базы.
     packages_dir: Path = AGENT_DIR / "data" / "packages"
     # Контакты в резюме и подписи письма.
@@ -97,6 +99,7 @@ class Settings:
             prefilter=env.get("PREFILTER", "1").strip().lower() not in ("0", "false", "no", "off"),
             package_model=model("PACKAGE_MODEL", d.package_model),
             package_check_model=model("PACKAGE_CHECK_MODEL", d.package_check_model),
+            claude_oauth_token=env.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip(),
             packages_dir=Path(env.get("PACKAGES_DIR") or db_path.parent / "packages"),
             candidate_email=env.get("CANDIDATE_EMAIL", ""),
             candidate_linkedin=env.get("CANDIDATE_LINKEDIN", ""),

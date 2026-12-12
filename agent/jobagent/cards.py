@@ -228,11 +228,16 @@ def render_packages(counts: dict[str, int], package_usage: list[dict[str, Any]])
     started = ready + redo + counts.get("package_requested", 0) + counts.get("package_failed", 0)
     if not started and not package_usage:
         return None
+    if not package_usage:  # по подписке: денег не стоит
+        return f"Пакеты: {ready} собрано, {redo} переделок"
     costs = [usage_cost(u) for u in package_usage]
     total = sum(c for c in costs if c is not None)
     unpriced = [u for u, c in zip(package_usage, costs) if c is None]
     line = f"Пакеты: {ready} собрано, {redo} переделок"
-    line += f", средняя стоимость ${total / ready:.2f}" if ready else f", потрачено ${total:.2f}"
+    if counts.get("llm_subscription"):  # часть собрана по подписке: средняя цена была бы ни о чём
+        line += f", через API потрачено ${total:.2f}"
+    else:
+        line += f", средняя стоимость ${total / ready:.2f}" if ready else f", потрачено ${total:.2f}"
     if unpriced:
         # Модель задана переменной окружения, а в PRICES её нет: её затраты видны токенами.
         models = ", ".join(escape(m) for m in sorted({u.get("model") or "?" for u in unpriced}))

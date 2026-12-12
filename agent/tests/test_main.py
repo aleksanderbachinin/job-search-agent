@@ -65,6 +65,47 @@ def test_package_runner_built_from_settings(monkeypatch, tmp_path):
     assert runner.store.root == tmp_path / "packages"
 
 
+def subscription_settings(tmp_path):
+    return replace(
+        SETTINGS,
+        candidate_email="a@example.com",
+        candidate_linkedin="https://www.linkedin.com/in/example/",
+        db_path=tmp_path / "data" / "t.sqlite3",
+        packages_dir=tmp_path / "packages",
+        claude_oauth_token="oat-test",
+        scoring_model="anthropic/claude-sonnet-5.5",  # так модели называются при OpenRouter
+        openrouter_api_key="or-test",
+    )
+
+
+def test_packages_are_built_by_subscription_when_token_is_set(monkeypatch, tmp_path):
+    from jobagent.claude_code import ClaudeCodeClient
+    from jobagent.db import Database
+
+    monkeypatch.setattr("jobagent.claude_code.shutil.which", lambda name: "/usr/local/bin/claude")
+    for key in ("ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN", "OPENROUTER_API_KEY"):
+        monkeypatch.setenv(key, "secret")
+    settings = subscription_settings(tmp_path)
+    runner = main.make_package_runner(settings, None, Database(settings.db_path))
+    client = runner.builder.client
+    assert runner.subscription and isinstance(client, ClaudeCodeClient) and not client.sticky_limit
+    assert runner.builder.map_model == "claude-sonnet-5-5"
+    # Процессу claude не достаются ключи сервиса; пишет он только рядом с базой.
+    assert client.env["CLAUDE_CODE_OAUTH_TOKEN"] == "oat-test" and "secret" not in client.env.values()
+    assert client.cwd == tmp_path / "data" / "claude" and client.cwd.stat().st_mode & 0o077 == 0
+    assert client.env["HOME"] == str(client.cwd)
+
+
+def test_missing_claude_cli_turns_packages_off_without_paid_api(monkeypatch, tmp_path, caplog):
+    from jobagent.db import Database
+
+    monkeypatch.setattr("jobagent.claude_code.shutil.which", lambda name: None)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    settings = subscription_settings(tmp_path)
+    assert main.make_package_runner(settings, None, Database(settings.db_path)) is None
+    assert [r.levelname for r in caplog.records if r.name == "jobagent"] == ["ERROR"]  # deploy.sh остановится
+
+
 def test_sql_parameters_are_not_logged():
     # На DEBUG aiosqlite пишет параметры запросов, а в них текст вакансии.
     main.configure_logging()

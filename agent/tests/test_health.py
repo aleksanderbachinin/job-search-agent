@@ -136,6 +136,14 @@ async def test_watchdog_alerts_once_per_problem_and_on_recovery(db):
     assert len(sent) == 2 and "снова" in sent[1]
 
 
+def test_config_summary_shows_who_pays_for_resumes():
+    assert "Резюме под вакансию: через API." in health.config_summary(Settings(), "abc", unevaluated=[])
+    text = health.config_summary(Settings(claude_oauth_token="oat-x"), "abc", unevaluated=[])
+    assert "Резюме под вакансию: по подписке Claude." in text and "oat-x" not in text
+    off = health.config_summary(Settings(claude_oauth_token="oat-x"), "abc", unevaluated=[], packages=False)
+    assert "Резюме под вакансию: выключены" in off
+
+
 def test_config_summary_shows_facancy_switch():
     assert "Facancy: опрос раз в 2 ч" in health.config_summary(Settings(), "abc", unevaluated=[])
     assert "Facancy выключен" in health.config_summary(Settings(facancy=False), "abc", unevaluated=[])

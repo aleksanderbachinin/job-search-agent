@@ -1,7 +1,9 @@
 """Хранение пакетов: версии в базе и файлы на диске, права, события без текста."""
 
 import json
+import sqlite3
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -11,7 +13,7 @@ from jobagent.facts import parse_facts
 from jobagent.factcheck import Violation
 from jobagent.package import BuiltPackage
 from jobagent.package_models import Claim, Job, LetterDraft, LetterSentence, Requirement, RequirementMap, ResumeDraft
-from jobagent.package_store import PackageStore
+from jobagent.package_store import PackageStore, package_files
 from jobagent.pdf import LOCATION_LINE, Contacts
 
 EXPERIENCE = AGENT_DIR.parent / "experience" / "Bachinin_Alexander_Experience.md"
@@ -92,7 +94,7 @@ async def test_versions_increment(db, store):
     assert await store.start(SLUG) == 1
     assert await store.start(SLUG) == 2
     assert await store.start("other-slug") == 1
-    assert await db.building_package(SLUG) == 2
+    assert await db.has_package(SLUG) and not await db.has_package("missing")
     row = await db.get_package(SLUG, 1)
     assert row["status"] == "building"
     assert row["path"] is None
@@ -118,7 +120,6 @@ async def test_save_and_load_roundtrip(db, store):
     row = await db.get_package(SLUG, v)
     assert row["status"] == "ready"
     assert row["path"] == str(path)
-    assert await db.building_package(SLUG) is None
 
     loaded = await store.load(SLUG, v)
     assert loaded == original  # включая байты PDF, removed.detail и warnings
@@ -142,12 +143,59 @@ async def test_files_private(store):
         assert stat.S_IMODE(f.stat().st_mode) == 0o600
 
 
-async def test_restart_fails_stale_building(db, store):
-    v = await store.start(SLUG)
-    assert await db.fail_stale_packages() == 1
-    assert (await db.get_package(SLUG, v))["status"] == "failed"
-    assert await db.building_package(SLUG) is None
-    assert await db.fail_stale_packages() == 0
+async def test_unfinished_builds_are_listed_in_order(db, store):
+    await store.start(SLUG)
+    await store.start("other-slug")
+    await store.fail(SLUG, await store.start(SLUG), "error")
+    await db.package_started(SLUG, 1)
+    rows = await db.building_packages()
+    assert [(r["slug"], r["version"], r["starts"]) for r in rows] == [(SLUG, 1, 1), ("other-slug", 1, 0)]
+
+
+async def test_redo_text_is_on_disk_before_build(db, store):
+    # Правка ждёт очереди вместе со сборкой: перезапуск сервиса не должен её терять.
+    v = await store.start(SLUG, base_version=1, feedback="письмо короче")
+    assert store.feedback(SLUG, v) == "письмо короче"
+    f = store.root / SLUG / f"v{v}" / "feedback.txt"
+    assert f.stat().st_mode & 0o077 == 0 and f.parent.stat().st_mode & 0o077 == 0
+    assert store.feedback(SLUG, 99) is None
+
+
+async def test_only_latest_ready_version_goes_to_mac_once(db, store):
+    for _ in range(2):
+        await store.save(SLUG, await store.start(SLUG), built(), None)
+    await store.fail(SLUG, await store.start(SLUG), "error")
+    row = await db.undelivered_package()
+    assert (row["slug"], row["version"]) == (SLUG, 2)
+    filename, files = package_files(Path(row["path"]))
+    assert filename == built().filename and files[filename] == built().pdf
+    assert set(files) == {filename, "resume.md", "letter.md", "experience_map.md"}
+    await db.mark_delivered(SLUG, 2)
+    assert await db.undelivered_package() is None  # v1 уже не нужна
+
+
+async def test_package_tables_from_old_base_get_new_columns(tmp_path):
+    path = tmp_path / "old.sqlite3"
+    con = sqlite3.connect(path)
+    con.execute(
+        "CREATE TABLE packages (slug TEXT NOT NULL, version INTEGER NOT NULL, status TEXT NOT NULL, path TEXT,"
+        " tg_message_id INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (slug, version))"
+    )
+    con.execute(
+        "CREATE TABLE chrome_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, status TEXT NOT NULL,"
+        " url TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    con.execute("INSERT INTO packages VALUES ('s', 1, 'ready', '/x', 1, 't', 't')")
+    con.execute("INSERT INTO chrome_jobs (slug, status, url, created_at, updated_at) VALUES ('s', 'requested', 'u', 't', 't')")
+    con.commit()
+    con.close()
+    for _ in range(2):  # второй старт сервиса ничего не ломает
+        old = Database(path)
+        await old.connect()
+        assert (await old.chrome_job(1))["attempts"] == 0
+        assert await old.undelivered_package() is None  # ноябрьские пакеты на Mac не едут
+        assert await old.create_package("s") in (2, 3)
+        await old.close()
 
 
 async def test_events_have_no_text(db, store):
@@ -177,8 +225,7 @@ async def test_events_have_no_text(db, store):
 
 
 async def test_stale_restart_logs_code_only(db, store):
-    await store.start(SLUG)
-    await db.fail_stale_packages()
+    await store.fail(SLUG, await store.start(SLUG), "restart")
     async with db.conn.execute("SELECT data FROM events WHERE type = 'package_failed'") as cur:
         assert [json.loads(r["data"]) for r in await cur.fetchall()] == [{"version": 1, "code": "restart"}]
 

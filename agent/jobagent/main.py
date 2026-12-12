@@ -8,7 +8,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from contextlib import asynccontextmanager, suppress
+from dataclasses import replace
 from pathlib import Path
 
 import anthropic
@@ -18,6 +20,7 @@ from fastapi import FastAPI
 
 from .audit import audit_forever
 from .bot import Notifier, make_bot, make_dispatcher
+from .claude_code import ClaudeCodeClient, ClaudeCodeError
 from .config import AGENT_DIR, Settings
 from .db import Database
 from .facts import FactFileError
@@ -27,7 +30,7 @@ from .chrome import chrome_router
 from .facancy import FacancyClient, poll_forever
 from .hirify import HirifyClient
 from .ingest import reconcile_forever, webhook_router
-from .llm import make_client
+from .llm import canonical_model, make_client
 from .package import PackageBuilder
 from .package_bot import PackageRunner
 from .package_store import PackageStore
@@ -81,6 +84,29 @@ def make_package_builder(settings: Settings, client: anthropic.AsyncAnthropic | 
     )
 
 
+def make_subscription_client(settings: Settings) -> ClaudeCodeClient | None:
+    """Клиент моделей по подписке Claude для сборки пакетов; None — токена нет, работаем через API.
+
+    Процессу `claude` достаётся своё окружение: ключи сервиса (API, Telegram, Hirify) туда не идут.
+    Его папка рядом с базой: systemd разрешает запись только туда. Обновления CLI выключены: версия
+    на сервере меняется вручную."""
+    if not settings.claude_oauth_token:
+        return None
+    home = settings.db_path.parent / "claude"
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    env = {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "HOME": str(home),
+        "CLAUDE_CONFIG_DIR": str(home),
+        "CLAUDE_CODE_OAUTH_TOKEN": settings.claude_oauth_token,
+        "TZ": "Europe/Moscow",  # время сброса лимита в сообщениях бота — по часам владельца
+        "DISABLE_AUTOUPDATER": "1",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    }
+    return ClaudeCodeClient(sticky_limit=False, env=env, cwd=home)
+
+
 def make_package_runner(settings: Settings, bot: Bot | None, db: Database) -> PackageRunner | None:
     """Сборка пакетов по кнопке в боте; None — кнопки нет.
 
@@ -90,7 +116,20 @@ def make_package_runner(settings: Settings, bot: Bot | None, db: Database) -> Pa
     её не ловят: в консоли нужен полный текст, чтобы найти место в файле.
     """
     try:
-        builder = make_package_builder(settings)
+        subscription = make_subscription_client(settings)
+        if subscription:
+            # `claude -p` знает модели по именам Anthropic, а не OpenRouter.
+            settings = replace(
+                settings,
+                scoring_model=canonical_model(settings.scoring_model),
+                package_model=canonical_model(settings.package_model),
+                package_check_model=canonical_model(settings.package_check_model),
+            )
+        builder = make_package_builder(settings, subscription)
+    except ClaudeCodeError as err:
+        # ERROR, а не WARNING: deploy.sh остановит такую выкладку. Молча уйти на платный API нельзя.
+        log.error("Пакеты отклика выключены: %s", err)
+        return None
     except FactFileError as err:
         log.warning("Пакеты отклика выключены: ошибка разметки файла опыта (%s)", type(err).__name__)
         return None
@@ -100,7 +139,9 @@ def make_package_runner(settings: Settings, bot: Bot | None, db: Database) -> Pa
     if builder is None:
         return None
     store = PackageStore(db, settings.packages_dir, builder.fb, builder.contacts)
-    return PackageRunner(bot, db, store, builder, settings.telegram_owner_id)
+    return PackageRunner(
+        bot, db, store, builder, settings.telegram_owner_id, subscription=subscription is not None
+    )
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -140,10 +181,13 @@ def create_app(settings: Settings) -> FastAPI:
     async def lifespan(app: FastAPI):
         await db.connect()
         await db.seed_companies(load_known_companies())
-        if stale := await db.fail_stale_packages():
-            log.info("Пакетов, сборка которых оборвалась при перезапуске: %d", stale)
-        if requeued := await db.chrome_requeue_stale():
-            log.info("Запросов Chrome вернулось в очередь после перезапуска: %d", requeued)
+        lost = await db.building_packages() if package_runner is None else []
+        if package_runner is None:  # собирать некому
+            for row in lost:
+                await db.set_package(row["slug"], row["version"], status="failed")
+                await db.log_event("package_failed", row["slug"], version=row["version"], code="restart")
+        elif resumed := await package_runner.resume():
+            log.info("Сборок пакетов продолжено после перезапуска: %d", resumed)
         dp = make_dispatcher(db, hirify, settings.telegram_owner_id, package_runner, chrome_button=chrome)
         tasks = [
             asyncio.create_task(pipeline.run_forever(), name="pipeline"),
@@ -180,13 +224,16 @@ def create_app(settings: Settings) -> FastAPI:
                 )
             )
         log.info("Сервис запущен")
-        summary = config_summary(settings, version, unevaluated_models(settings, load_evaluated_models()))
+        summary = config_summary(settings, version, unevaluated_models(settings, load_evaluated_models()),
+                                 packages=package_runner is not None)
+        if lost:
+            summary += f"\nПрерванных сборок резюме: {len(lost)}. Когда сборка заработает, нажмите кнопку ещё раз."
         log.info(summary.replace("\n", " | "))
         await notifier.info(summary)
         try:
             yield
         finally:
-            # Сборки пакетов тоже: оборванная останется building, при следующем старте станет failed.
+            # Сборки пакетов тоже: оборванная останется building, её продолжит следующий старт.
             tasks += list(package_runner.tasks) if package_runner else []
             for t in tasks:
                 t.cancel()

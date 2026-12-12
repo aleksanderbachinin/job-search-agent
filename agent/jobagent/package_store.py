@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from dataclasses import asdict, replace
@@ -26,6 +27,8 @@ from .facts import FactBase
 from .package import BuiltPackage
 from .package_models import LetterDraft, RequirementMap, ResumeDraft
 from .pdf import LOCATION_LINE, Contacts, to_markdown
+
+log = logging.getLogger(__name__)
 
 _SLUG = re.compile(r"[\w][\w.-]*")
 _STATUS_LABEL = {"closed": "закрыто", "partial": "частично", "gap": "пробел"}
@@ -63,6 +66,15 @@ def map_to_markdown(req_map: RequirementMap) -> str:
     return "\n".join(lines) + "\n"
 
 
+def save_files(path: Path, files: dict[str, bytes]) -> None:
+    """Файлы в папку, доступную только владельцу. Имена — без путей: они приходят и с сервера."""
+    if any(Path(name).name != name for name in files):
+        raise ValueError("недопустимое имя файла")
+    _private_dir(path)
+    for name, data in files.items():
+        _write(path / name, data)
+
+
 def write_files(path: Path, built: BuiltPackage, fb: FactBase, contacts: Contacts) -> None:
     """Файлы для чтения глазами: PDF, resume.md, letter.md, experience_map.md. Папка — только для владельца.
 
@@ -70,12 +82,22 @@ def write_files(path: Path, built: BuiltPackage, fb: FactBase, contacts: Contact
     """
     if Path(built.filename).name != built.filename:
         raise ValueError("недопустимое имя PDF")
-    _private_dir(path)
     contacts = replace(contacts, location_line=LOCATION_LINE[built.lang])
-    _write(path / built.filename, built.pdf)
-    _write_text(path / "resume.md", to_markdown(built.resume, fb, contacts, built.lang))
-    _write_text(path / "letter.md", built.letter_text)
-    _write_text(path / "experience_map.md", map_to_markdown(built.req_map))
+    save_files(path, {
+        built.filename: built.pdf,
+        "resume.md": to_markdown(built.resume, fb, contacts, built.lang).encode("utf-8"),
+        "letter.md": built.letter_text.encode("utf-8"),
+        "experience_map.md": map_to_markdown(built.req_map).encode("utf-8"),
+    })
+
+
+def package_files(path: Path) -> tuple[str, dict[str, bytes]]:
+    """Имя PDF и файлы пакета для чтения глазами (PDF, *.md): их Mac кладёт в папку откликов."""
+    filename = json.loads((path / "check.json").read_text(encoding="utf-8"))["filename"]
+    if Path(filename).name != filename:
+        raise ValueError("недопустимое имя PDF")
+    names = (filename, "resume.md", "letter.md", "experience_map.md")
+    return filename, {name: (path / name).read_bytes() for name in names}
 
 
 class PackageStore:
@@ -90,9 +112,25 @@ class PackageStore:
             raise ValueError("недопустимый slug")
         return self.root / slug / f"v{version}"
 
-    async def start(self, slug: str) -> int:
+    async def start(self, slug: str, base_version: int | None = None, feedback: str | None = None) -> int:
+        """Новая версия. Правка сразу ложится на диск: сборка ждёт очереди и переживает перезапуск."""
         self._dir(slug, 1)  # проверка slug до записи в базу
-        return await self.db.create_package(slug)
+        version = await self.db.create_package(slug, base_version)
+        if feedback:
+            path = self._dir(slug, version)
+            try:
+                for d in (self.root, path.parent, path):
+                    _private_dir(d)
+                _write_text(path / "feedback.txt", feedback)
+            except OSError as err:  # соберётся и так, не переживёт только перезапуск
+                log.warning("пакет %s v%d: правка не сохранена (%s)", slug, version, type(err).__name__)
+        return version
+
+    def feedback(self, slug: str, version: int) -> str | None:
+        try:
+            return (self._dir(slug, version) / "feedback.txt").read_text(encoding="utf-8")
+        except OSError:
+            return None
 
     async def save(self, slug: str, version: int, built: BuiltPackage, feedback: str | None) -> Path:
         if Path(built.filename).name != built.filename:

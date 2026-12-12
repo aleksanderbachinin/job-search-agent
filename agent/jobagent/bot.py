@@ -28,8 +28,8 @@ HELP = """Я присылаю вакансии из ваших фильтров 
 📇 Контакт — раскрою в Hirify, как откликнуться (тратит одно раскрытие из 200 в день)
 ✅ Откликнулся — запишу отклик в трекер Hirify
 ⏭ Пропустить — спрошу причину и скрою вакансию в Hirify
-🌐 Откликнуться через Chrome: на вашем Mac соберу пакет по подписке Claude, открою Chrome и заполню форму отклика; нажимаете «Отправить» вы. Для вакансий hh.ru кнопки нет: там вы откликаетесь сами
-📝 Подготовить отклик — соберу PDF-резюме и письмо под вакансию, пришлю ответом на карточку; ✏️ Переделать под пакетом — пересоберу с вашей правкой
+📝 Подготовить резюме для отклика — соберу PDF-резюме и письмо под вакансию, пришлю ответом на карточку и положу в папку откликов на Mac, когда он будет открыт; ✏️ Переделать под пакетом — пересоберу с вашей правкой
+🌐 Откликнуться через Chrome: когда Mac и Chrome открыты, заполню форму отклика этим резюме (если его ещё нет, сначала соберу); нажимаете «Отправить» вы. Для вакансий hh.ru кнопки нет: там вы откликаетесь сами
 После отклика можно отметить интервью, оффер или отказ.
 ⏭ Пропуск с причиной «Не RU-компания» запомнит компанию: её следующие вакансии оценка увидит как иностранную команду.
 
@@ -72,7 +72,7 @@ def _contact_button(b: InlineKeyboardBuilder, v: Vacancy) -> int:
 
 
 def kb_new(v: Vacancy, expanded: bool = False, package: bool = False, chrome: bool = False) -> InlineKeyboardMarkup:
-    """package — показывать «Подготовить отклик»: сборщик пакетов есть, только если заданы контакты кандидата.
+    """package — показывать «Подготовить резюме для отклика»: сборщик пакетов есть, только если заданы контакты кандидата.
     chrome — показывать «Откликнуться через Chrome»: на сервере задан CHROME_WORKER_TOKEN."""
     b = InlineKeyboardBuilder()
     b.button(text="🔗 Открыть", url=vacancy_url(v.slug, v.detail))
@@ -85,7 +85,7 @@ def kb_new(v: Vacancy, expanded: bool = False, package: bool = False, chrome: bo
         b.button(text="🌐 Откликнуться через Chrome", callback_data=f"cr:{v.vacancy_id}")
         sizes.append(1)
     if package:
-        b.button(text="📝 Подготовить отклик", callback_data=f"pk:{v.vacancy_id}")
+        b.button(text="📝 Подготовить резюме для отклика", callback_data=f"pk:{v.vacancy_id}")
         sizes.append(1)
     b.adjust(*sizes)
     return b.as_markup()
@@ -175,8 +175,13 @@ class Notifier:
 
 
 def build_router(
-    db: Database, hirify: HirifyClient, owner_id: int, package_button: bool = False, chrome_button: bool = False
+    db: Database,
+    hirify: HirifyClient,
+    owner_id: int,
+    package_runner: PackageRunner | None = None,
+    chrome_button: bool = False,
 ) -> Router:
+    package_button = package_runner is not None
     router = Router()
     router.message.filter(F.from_user.id == owner_id)
     router.callback_query.filter(F.from_user.id == owner_id)
@@ -292,14 +297,17 @@ def build_router(
             why = "ведёт на hh.ru" if is_hh_vacancy(v) else "без формы на сайте компании (Telegram, почта или площадка вакансий)"
             await cb.answer(f"Контакт {why}: откликайтесь по нему сами", show_alert=True)
             return
+        if package_runner is not None:
+            # До запроса: иначе Mac успеет забрать его без пакета.
+            await package_runner.prepare(v)
         job_id, new = await db.chrome_request(v.slug, url)
         if new:
             await db.log_event("chrome_requested", v.slug, job=job_id)
         if revealed:
             await redraw(cb, v)
         await cb.answer(
-            "Поставил в очередь: Mac соберёт пакет и заполнит форму в Chrome. Отправите вы."
-            if new else "Уже в очереди на Mac",
+            "Поставил в очередь: заполню форму, когда Mac и Chrome открыты. Отправите вы."
+            if new else "Уже в очереди: начну, когда Mac и Chrome открыты",
             show_alert=new,
         )
 
@@ -453,7 +461,7 @@ def make_dispatcher(
 ) -> Dispatcher:
     dp = Dispatcher()
     dp.include_router(
-        build_router(db, hirify, owner_id, package_button=package_runner is not None, chrome_button=chrome_button)
+        build_router(db, hirify, owner_id, package_runner, chrome_button)
     )
     if package_runner is not None:
         dp.include_router(build_package_router(db, package_runner, owner_id))

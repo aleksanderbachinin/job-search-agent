@@ -1,8 +1,9 @@
 """Отклик через Chrome: серверная часть.
 
-Кнопка «🌐 Откликнуться через Chrome» в боте ставит запрос в таблицу chrome_jobs. Mac владельца
-(`cli chrome-worker`, модуль chrome_worker.py) забирает запрос через API ниже, собирает пакет по
-подписке Claude, открывает Chrome и заполняет форму. Отправляет форму владелец сам.
+Кнопка «🌐 Откликнуться через Chrome» в боте ставит запрос в таблицу chrome_jobs и, если пакета ещё
+нет, сразу запускает его сборку на сервере. Mac владельца (`cli chrome-worker`, модуль
+chrome_worker.py) через API ниже забирает готовые пакеты в папку откликов, затем запросы, открывает
+Chrome и заполняет форму. Отправляет форму владелец сам.
 
 API не выставлен наружу: Caddy пропускает только вебхук Hirify и /healthz, сервис слушает 127.0.0.1.
 Mac ходит к нему через SSH-туннель, вдобавок каждый запрос несёт токен CHROME_WORKER_TOKEN.
@@ -12,17 +13,21 @@ Mac ходит к нему через SSH-туннель, вдобавок ка�
 
 from __future__ import annotations
 
+import base64
 import hmac
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
+from .cards import vacancy_url
 from .db import Database, Vacancy
+from .package_store import package_files
 
 log = logging.getLogger(__name__)
 
@@ -37,9 +42,11 @@ JOB_BOARDS = re.compile(
     re.IGNORECASE,
 )
 
-# Статусы, которые сообщает Mac. filled и failed: итог, о нём пишем в бот.
-WORKER_STATUSES = {"building", "filling", "filled", "failed"}
+# Статусы, которые сообщает Mac. filled и failed: итог, о нём пишем в бот. requeue: вернуть запрос в
+# очередь (лимит подписки, Mac уснул посреди работы).
+WORKER_STATUSES = {"building", "filling", "filled", "failed", "requeue"}
 FINAL_STATUSES = {"filled", "failed"}
+ABANDONED = "Mac несколько раз брал запрос и не довёл до конца. Нажмите кнопку ещё раз."
 
 # Поля вакансии, которые уходят на Mac: всё для пакета и формы, без служебного.
 DETAIL_FIELDS = (
@@ -108,9 +115,21 @@ def vacancy_payload(v: Vacancy) -> dict[str, Any]:
     }
 
 
+class ClaimIn(BaseModel):
+    # Воркер, который забирает готовые пакеты с сервера. Прежний собирал их сам и тела не присылал.
+    packages: bool = False
+
+
 class StatusIn(BaseModel):
     status: str
     note: str | None = None
+    counted: bool = True  # requeue: считать ли попытку
+
+
+class DeliveredIn(BaseModel):
+    slug: str
+    version: int
+    error: str | None = None  # Mac не смог сохранить пакет: класс ошибки
 
 
 Notify = Callable[[Vacancy, dict[str, Any]], Awaitable[None]]
@@ -124,10 +143,61 @@ def chrome_router(db: Database, token: str, notify: Notify) -> APIRouter:
         if not token or not hmac.compare_digest(given.encode(), token.encode()):
             raise HTTPException(status_code=401, detail="bad token")
 
-    @router.post("/jobs/claim")
-    async def claim(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    async def tell(v: Vacancy, job: dict[str, Any]) -> None:
+        try:
+            await notify(v, job)
+        except Exception:  # noqa: BLE001: сбой Telegram не должен терять статус
+            log.exception("Не удалось написать в бот о запросе Chrome %s", job["id"])
+
+    @router.post("/packages/next")
+    async def next_package(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        """Готовый пакет, которого ещё нет на Mac: файлы в base64 и вакансия для имени папки."""
         check(authorization)
-        while job := await db.chrome_claim():
+        while row := await db.undelivered_package():
+            slug, version = row["slug"], row["version"]
+            v = await db.get(slug)
+            try:
+                filename, files = package_files(Path(row["path"]))
+            except (OSError, ValueError, KeyError, TypeError) as err:
+                log.warning("пакет %s v%d: файлы не прочитаны (%s)", slug, version, type(err).__name__)
+                v = None
+            if v is None:  # отдавать нечего: пропускаем, чтобы не держать остальные
+                await db.mark_delivered(slug, version)
+                continue
+            return {
+                "package": {
+                    "slug": slug,
+                    "version": version,
+                    "filename": filename,
+                    "files": {name: base64.b64encode(data).decode("ascii") for name, data in files.items()},
+                },
+                "vacancy": vacancy_payload(v),
+                "url": apply_url(v) or vacancy_url(v.slug, v.detail),
+            }
+        return {"package": None}
+
+    @router.post("/packages/delivered")
+    async def delivered(body: DeliveredIn, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        check(authorization)
+        # С ошибкой тоже: иначе запрос на отклик ждал бы этот пакет вечно. Форму Mac заполнит своим.
+        await db.mark_delivered(body.slug, body.version)
+        if body.error is None:
+            await db.log_event("package_delivered", body.slug, version=body.version)
+        else:
+            await db.log_event("package_undelivered", body.slug, version=body.version)
+            if (v := await db.get(body.slug)) is not None:
+                await tell(v, {"id": None, "status": "unsaved", "note": body.error[:200]})
+        return {"ok": True}
+
+    @router.post("/jobs/claim")
+    async def claim(body: ClaimIn | None = None, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        check(authorization)
+        for dead in await db.chrome_recover():
+            await db.chrome_update(dead["id"], "failed", ABANDONED)
+            await db.log_event("chrome_failed", dead["slug"], job=dead["id"])
+            if (v := await db.get(dead["slug"])) is not None:
+                await tell(v, {**dead, "note": ABANDONED})
+        while job := await db.chrome_claim(packages=bool(body and body.packages)):
             v = await db.get(job["slug"])
             if v is not None:
                 await db.log_event("chrome_claimed", v.slug, job=job["id"])
@@ -144,13 +214,20 @@ def chrome_router(db: Database, token: str, notify: Notify) -> APIRouter:
         if job is None:
             raise HTTPException(status_code=404, detail="нет такого запроса")
         note = (body.note or "")[:3000] or None
-        await db.chrome_update(job_id, body.status, note)
-        await db.log_event(f"chrome_{body.status}", job["slug"], job=job_id)
-        if body.status in FINAL_STATUSES and (v := await db.get(job["slug"])) is not None:
-            try:
-                await notify(v, {**job, "status": body.status, "note": note})
-            except Exception:  # noqa: BLE001: сбой Telegram не должен терять статус
-                log.exception("Не удалось написать в бот о запросе Chrome %s", job_id)
+        if job["status"] in FINAL_STATUSES:
+            return {"ok": True}  # ответ на прошлую отправку итога потерялся в туннеле, в бот уже писали
+        new = body.status
+        if new == "requeue":
+            new = await db.chrome_requeue(job_id, body.counted)
+            if new == "failed":
+                note = note or ABANDONED
+                await db.chrome_update(job_id, new, note)
+        else:
+            await db.chrome_update(job_id, new, note)
+        await db.log_event(f"chrome_{new if new in FINAL_STATUSES else body.status}", job["slug"], job=job_id)
+        # О возврате в очередь пишем, только если Mac назвал причину, которую владельцу важно знать.
+        if (new in FINAL_STATUSES or (new == "requested" and note)) and (v := await db.get(job["slug"])) is not None:
+            await tell(v, {**job, "status": new, "note": note})
         return {"ok": True}
 
     return router
@@ -164,4 +241,8 @@ def render_result(v: Vacancy, job: dict[str, Any]) -> str:
     note = escape(job.get("note") or "")
     if job["status"] == "filled":
         return f"🌐 Форма заполнена: {head}\n{note}".rstrip()
+    if job["status"] == "unsaved":
+        return f"📁 Резюме не сохранилось в папку на Mac: {head}\n{note}".rstrip()
+    if job["status"] == "requested":
+        return f"⏳ Отклик ждёт в очереди: {head}\n{note}".rstrip()
     return f"🌐 Не получилось: {head}\n{note}".rstrip()

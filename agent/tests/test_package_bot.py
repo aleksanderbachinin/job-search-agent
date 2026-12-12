@@ -1,4 +1,5 @@
-"""Кнопки пакета отклика в боте: «Подготовить отклик», «Переделать», одна сборка за раз, без текста в логах."""
+"""Кнопки пакета отклика в боте: «Подготовить резюме для отклика», «Переделать», очередь сборок, лимит
+подписки, без текста в логах."""
 
 import asyncio
 import json
@@ -14,7 +15,15 @@ from aiogram import Bot
 from aiogram.methods import EditMessageText, SendDocument, SendMessage
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
+from jobagent import package_bot
 from jobagent.bot import HELP, kb_new, make_dispatcher
+from jobagent.claude_code import (
+    ClaudeCodeBusyError,
+    ClaudeCodeKilledError,
+    ClaudeCodeLimitError,
+    ClaudeCodeLoginError,
+)
+from jobagent.db import PACKAGE_MAX_STARTS
 from jobagent.facts import parse_facts
 from jobagent.factcheck import Violation
 from jobagent.package_bot import PackageRunner, render_summary
@@ -150,8 +159,8 @@ async def test_card_has_package_button(db):
     rows = kb_new(v, package=True).inline_keyboard
     assert [b.callback_data for b in rows[-1]] == [f"pk:{VID}"]
     assert f"pk:{VID}" not in buttons(kb_new(v))
-    assert rows[-1][0].text == "📝 Подготовить отклик"
-    assert "Подготовить отклик" in HELP
+    assert rows[-1][0].text == "📝 Подготовить резюме для отклика"
+    assert "Подготовить резюме для отклика" in HELP
 
 
 async def test_package_button_builds_and_sends(db, store, harness):
@@ -443,24 +452,226 @@ async def add_other_vacancy(db):
                     assessment={"role": ROLE, "company": "Beta"}, tg_message_id=CARD_MSG + 1)
 
 
-async def test_press_for_other_vacancy_while_building_says_so(db, harness):
-    # F6: вторая вакансия во время сборки не теряется молча.
-    await add_vacancy(db)
+async def test_presses_for_other_vacancies_wait_in_queue(db, harness):
+    # С телефона удобно нажать по нескольким карточкам подряд: соберутся все, по порядку.
+    v = await add_vacancy(db)
     await add_other_vacancy(db)
     gate = asyncio.Event()
     h = harness(FakeBuilder(gate=gate))
     await h.press(f"pk:{VID}")
     await h.press(f"pk:{VID + 1}")
-    await h.press(f"pk:{VID}")
+    await h.press(f"pk:{VID + 1}")
     assert h.session.answers() == [
-        "Собираю пакет, это займёт пару минут",
-        "Собираю пакет для другой вакансии, нажми после него",
-        "Уже собираю",
+        "Собираю пакет, это займёт пару минут", "В очереди на сборку, впереди: 1", "Уже собираю",
     ]
+    assert await db.has_package("1071420-other") and v.slug == SLUG
     gate.set()
     await h.finish()
-    assert [c["slug"] for c in h.builder.calls] == [SLUG]
-    assert h.runner.building is None
+    assert [c["slug"] for c in h.builder.calls] == [SLUG, "1071420-other"]
+    assert h.runner.pending == set() and not h.runner.lock.locked()
+
+
+# ---------- сборка по подписке Claude ----------
+
+
+class LimitedBuilder(FakeBuilder):
+    """Первые n сборок упираются в лимит подписки."""
+
+    def __init__(self, n, **kw):
+        super().__init__(**kw)
+        self.left = n
+
+    async def build(self, *args, **kw):
+        if self.left:
+            self.left -= 1
+            raise ClaudeCodeLimitError("You've hit your 5-hour limit · resets 3:10pm (Europe/Moscow)")
+        return await super().build(*args, **kw)
+
+
+async def test_limit_pauses_the_queue_and_build_continues(db, harness, monkeypatch):
+    monkeypatch.setattr(package_bot, "limit_pause", lambda text: (0, "15:10"))
+    await add_vacancy(db)
+    await add_other_vacancy(db)
+    h = harness(LimitedBuilder(2))
+    await h.press(f"pk:{VID}")
+    await h.press(f"pk:{VID + 1}")
+    await h.finish()
+    assert [c["slug"] for c in h.builder.calls] == [SLUG, "1071420-other"]  # порядок сохранён
+    assert any("Лимит подписки Claude до 15:10" in t for t in status_texts(h))
+    assert await events(db, "package_failed") == []
+    assert (await db.get_package(SLUG, 1))["status"] == "ready"
+
+
+async def test_weekly_limit_is_checked_less_and_less_often(db, harness, monkeypatch):
+    # Времени сброса в тексте нет. Каждая проверка заново строит карту требований и тратит лимит.
+    waits = []
+
+    async def sleep(sec):
+        waits.append(sec)
+
+    monkeypatch.setattr(package_bot, "limit_pause", lambda text: (1800, None))
+    monkeypatch.setattr(package_bot.asyncio, "sleep", sleep)
+    await add_vacancy(db)
+    h = harness(LimitedBuilder(6))
+    await h.press(f"pk:{VID}")
+    await h.finish()
+    assert [w for w in waits if w] == [1800, 3600, 7200, 14400, 14400, 14400]
+    assert (await db.get_package(SLUG, 1))["status"] == "ready"
+
+
+async def test_overload_is_retried_then_fails(db, harness, monkeypatch):
+    monkeypatch.setattr(package_bot, "BUSY_RETRY_SEC", 0)
+    await add_vacancy(db)
+    h = harness(FakeBuilder(error=ClaudeCodeBusyError("Overloaded")))
+    await h.press(f"pk:{VID}")
+    await h.finish()
+    assert len(h.builder.calls) == package_bot.BUSY_RETRIES + 1
+    assert any("Claude перегружен" in t for t in status_texts(h))
+    assert (await db.get_package(SLUG, 1))["status"] == "failed"
+
+
+async def test_service_stop_kills_claude_first_and_build_survives(db, harness):
+    # systemctl restart шлёт SIGTERM всем процессам сразу: `claude` выходит раньше, чем отменят задачу.
+    await add_vacancy(db)
+    h = harness(FakeBuilder(error=ClaudeCodeKilledError("сигнал")))
+    await h.press(f"pk:{VID}")
+    (task,) = h.runner.tasks
+    done, _ = await asyncio.wait({task}, timeout=0.2)
+    assert not done  # ждёт отмены, а не объявляет сборку неудачной
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert (await db.get_package(SLUG, 1))["status"] == "building"
+    assert notes(h) == [] and "продолжу после запуска" in status_texts(h)[-1]
+
+
+async def test_claude_killed_without_service_stop_fails(db, harness, monkeypatch):
+    monkeypatch.setattr(package_bot, "STOP_GRACE_SEC", 0)
+    await add_vacancy(db)
+    h = harness(FakeBuilder(error=ClaudeCodeKilledError("сигнал")))
+    await h.press(f"pk:{VID}")
+    await h.finish()
+    assert (await db.get_package(SLUG, 1))["status"] == "failed"
+
+
+async def test_login_error_fails_with_hint(db, harness):
+    await add_vacancy(db)
+    h = harness(FakeBuilder(error=ClaudeCodeLoginError("Not logged in")))
+    await h.press(f"pk:{VID}")
+    await h.finish()
+    (msg,) = notes(h)
+    assert msg.text.startswith("Пакет не собрался: claude_login") and "токен" in msg.text
+    assert (await db.get_package(SLUG, 1))["status"] == "failed"
+
+
+async def test_subscription_usage_is_not_counted_as_api_cost(db, harness):
+    await add_vacancy(db)
+    h = harness()
+    h.runner.subscription = True
+    await h.press(f"pk:{VID}")
+    await h.finish()
+    assert await db.llm_usage(None, "package_") == []
+    assert [d["step"] for t, d in await events(db, "llm_subscription")] == ["package_map", "package_resume"]
+
+
+async def test_prepare_builds_once_and_only_by_subscription(db, harness):
+    # «Откликнуться через Chrome» сам запускает сборку, но не за счёт ключа API.
+    v = await add_vacancy(db)
+    h = harness()
+    await h.runner.prepare(v)
+    assert not await db.has_package(SLUG)
+    h.runner.subscription = True
+    await h.runner.prepare(v)
+    await h.runner.prepare(v)
+    await h.finish()
+    await h.runner.prepare(v)  # готовый пакет не пересобирается
+    await h.finish()
+    assert len(h.builder.calls) == 1
+
+
+async def test_builds_interrupted_by_restart_continue(db, store, harness):
+    await add_vacancy(db)
+    await store.start(SLUG)
+    await store.start("gone-slug")  # вакансии нет в базе
+    h = harness()
+    assert await h.runner.resume() == 1
+    await h.finish()
+    assert (await db.get_package(SLUG, 1))["status"] == "ready"
+    assert await db.get_package(SLUG, 2) is None
+    assert (await db.get_package("gone-slug", 1))["status"] == "failed"
+    assert len(h.session.of(SendDocument)) == 1
+
+
+async def test_queued_redo_continues_after_restart_with_its_text(db, store, harness):
+    await add_vacancy(db)
+    await store.save(SLUG, await store.start(SLUG), built(), None)
+    await store.start(SLUG, base_version=1, feedback="письмо короче")
+    h = harness()
+    assert await h.runner.resume() == 1
+    await h.finish()
+    (call,) = h.builder.calls
+    assert call["feedback"] == "письмо короче" and call["previous"] is not None
+    assert (await db.get_package(SLUG, 2))["status"] == "ready"
+
+
+async def test_build_that_cannot_continue_is_reported(db, store, harness):
+    await add_vacancy(db)
+    version = await store.start(SLUG)
+    for _ in range(PACKAGE_MAX_STARTS):  # похоже, сборка сама роняет сервис
+        await db.package_started(SLUG, version)
+    h = harness()
+    assert await h.runner.resume() == 0
+    await h.finish()
+    (msg,) = notes(h)
+    assert "нажми кнопку ещё раз" in msg.text and msg.reply_parameters.message_id == CARD_MSG
+    assert (await db.get_package(SLUG, 1))["status"] == "failed" and h.runner.pending == set()
+
+
+async def test_restarts_during_limit_wait_do_not_count(db, harness, monkeypatch):
+    seen = []
+
+    async def sleep(sec):
+        seen.append((await db.get_package(SLUG, 1))["starts"])
+
+    monkeypatch.setattr(package_bot, "limit_pause", lambda text: (1, "15:10"))
+    monkeypatch.setattr(package_bot.asyncio, "sleep", sleep)
+    await add_vacancy(db)
+    h = harness(LimitedBuilder(1))
+    await h.press(f"pk:{VID}")
+    await h.finish()
+    assert seen and set(seen) == {0}
+
+
+async def test_stop_while_sending_says_pdf_did_not_arrive(db, harness, monkeypatch):
+    await add_vacancy(db)
+    h = harness()
+    sending = asyncio.Event()
+
+    async def send(v, version, built):
+        sending.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(h.runner, "_send", send)
+    await h.press(f"pk:{VID}")
+    await sending.wait()
+    (task,) = h.runner.tasks
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert "собран, но перезапуск сервиса оборвал отправку" in status_texts(h)[-1]
+
+
+async def test_cancelled_while_waiting_in_queue_leaves_it_for_next_start(db, harness):
+    await add_vacancy(db)
+    await add_other_vacancy(db)
+    h = harness(FakeBuilder(gate=asyncio.Event()))
+    await h.press(f"pk:{VID}")
+    await h.press(f"pk:{VID + 1}")
+    await asyncio.sleep(0)
+    tasks = list(h.runner.tasks)
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    assert [r["slug"] for r in await db.building_packages()] == [SLUG, "1071420-other"]
+    assert not h.runner.lock.locked() and h.runner.pending == set()
 
 
 class FailingDocumentSession(FakeSession):
@@ -485,7 +696,7 @@ async def test_delivery_failure_after_save_is_reported(db, harness, caplog):
     assert status_texts(h)[-1].startswith("⚠️ Отклик v1 собран, но не отправлен: TelegramNetworkError")
     assert msg.text == (
         "Пакет v1 собран, но не отправлен: TelegramNetworkError. "
-        "Нажми «Подготовить отклик» ещё раз или возьми файлы через `cli`."
+        "Нажми «Подготовить резюме для отклика» ещё раз или возьми файлы через `cli`."
     )
     assert msg.parse_mode is None
     assert (await db.get_package(SLUG, 1))["status"] == "ready"
@@ -591,7 +802,8 @@ async def test_status_says_interrupted_on_shutdown(db, harness):
         await task
     assert status_texts(h)[-1].startswith("⛔ Сборка v1 прервана перезапуском сервиса")
     assert not h.runner.lock.locked()
-    assert (await db.get_package(SLUG, 1))["status"] == "building"  # failed (restart) ставит следующий старт
+    assert "продолжу" in status_texts(h)[-1]
+    assert (await db.get_package(SLUG, 1))["status"] == "building"  # следующий старт продолжит
 
 
 async def test_status_failures_do_not_break_build(db, harness, caplog):

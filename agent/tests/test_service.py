@@ -991,6 +991,10 @@ def test_stats_render_packages():
         "Пакеты: 2 собрано, 0 переделок, средняя стоимость $2.25 без claude-next; "
         "токены без цены: ввод 6, вывод 7, кеш чтение 11, кеш запись 0"
     ) in text
+    # По подписке: денег не стоит; за период, где было и то и другое, средней нет.
+    assert "Пакеты: 2 собрано, 0 переделок\n" in render_stats({"package_ready": 2}, {}, "за 7 дней", []) + "\n"
+    text = render_stats({"package_ready": 9, "llm_subscription": 30}, {}, "за 7 дней", usages[:1])
+    assert "через API потрачено $4.00" in text and "средняя" not in text
     # Сборки были, но ни одна не дошла до конца: средней нет.
     text = render_stats({"package_requested": 1}, {}, "за 7 дней", usages[:1])
     assert "Пакеты: 0 собрано, 0 переделок, потрачено $4.00" in text
@@ -1025,10 +1029,10 @@ def test_keyboard_keeps_status_when_details_toggle():
         return [b.text for row in markup.inline_keyboard for b in row]
 
     assert texts(kb_for(v("shown"), True, package=True)) == [
-        "🔗 Открыть", "📋 Свернуть", "📇 Контакт", "✅ Откликнулся", "⏭ Пропустить", "📝 Подготовить отклик"
+        "🔗 Открыть", "📋 Свернуть", "📇 Контакт", "✅ Откликнулся", "⏭ Пропустить", "📝 Подготовить резюме для отклика"
     ]
     # Без контактов кандидата сборщика пакетов нет, и кнопки тоже.
-    assert "📝 Подготовить отклик" not in texts(kb_for(v("shown"), True))
+    assert "📝 Подготовить резюме для отклика" not in texts(kb_for(v("shown"), True))
     assert "📋 Подробнее" in texts(kb_for(v("shown"), False))
     applied = texts(kb_for(v("applied"), True))
     assert applied[0] == "✅ Откликнулся" and "🎤 Позвали на интервью" in applied and "📋 Свернуть" in applied

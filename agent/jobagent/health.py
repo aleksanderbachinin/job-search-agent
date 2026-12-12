@@ -75,7 +75,7 @@ def unevaluated_models(
     return out
 
 
-def config_summary(s: Settings, version: str, unevaluated: list[str]) -> str:
+def config_summary(s: Settings, version: str, unevaluated: list[str], packages: bool = True) -> str:
     def m(name: str) -> str:
         return canonical_model(name)
 
@@ -87,6 +87,10 @@ def config_summary(s: Settings, version: str, unevaluated: list[str]) -> str:
         f"Опрос лент раз в {s.reconcile_hours:g} ч.",
         "LinkedIn-проверка " + ("включена." if s.scrapecreators_api_key else "выключена: нет SCRAPECREATORS_API_KEY."),
         f"Facancy: опрос раз в {s.facancy_hours:g} ч." if s.facancy else "Facancy выключен (FACANCY=0).",
+        "Резюме под вакансию: " + (
+            "выключены, причина в журнале." if not packages
+            else "по подписке Claude." if s.claude_oauth_token else "через API."
+        ),
         "Отклик через Chrome: " + ("включён." if s.chrome_worker_token else "выключен, нет CHROME_WORKER_TOKEN."),
     ]
     if unevaluated:

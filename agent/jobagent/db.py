@@ -76,7 +76,9 @@ CREATE TABLE IF NOT EXISTS companies (
     updated_at TEXT NOT NULL
 );
 
--- версии пакетов отклика: status building / ready / failed, path — папка с файлами
+-- версии пакетов отклика: status building (в очереди или собирается) / ready / failed, path — папка
+-- с файлами. base_version — версия, которую переделывают; starts — сколько раз сборку начинали и не
+-- закончили; delivered — 1, когда файлы уже лежат в папке откликов на Mac.
 CREATE TABLE IF NOT EXISTS packages (
     slug          TEXT NOT NULL,
     version       INTEGER NOT NULL,
@@ -85,12 +87,15 @@ CREATE TABLE IF NOT EXISTS packages (
     tg_message_id INTEGER,
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
+    base_version  INTEGER,
+    starts        INTEGER NOT NULL DEFAULT 0,
+    delivered     INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (slug, version)
 );
 
--- Отклик через Chrome на Mac владельца: кнопка в боте ставит запрос, Mac забирает его через API,
--- собирает пакет по подписке и заполняет форму. status: requested / claimed / building / filling /
--- filled / failed. url — страница отклика.
+-- Отклик через Chrome на Mac владельца: кнопка в боте ставит запрос, Mac забирает его через API и
+-- заполняет форму. status: requested / claimed / building / filling / filled / failed.
+-- url — страница отклика; attempts — сколько раз Mac брал запрос.
 CREATE TABLE IF NOT EXISTS chrome_jobs (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     slug       TEXT NOT NULL,
@@ -98,16 +103,29 @@ CREATE TABLE IF NOT EXISTS chrome_jobs (
     url        TEXT NOT NULL,
     note       TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    attempts   INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS chrome_jobs_status ON chrome_jobs(status);
 """
 
-# Запрос отклика через Chrome ещё в работе: повторное нажатие кнопки не ставит второй.
-CHROME_ACTIVE = ("requested", "claimed", "building", "filling")
-CHROME_STALE = timedelta(hours=1)
+# Колонки, которых нет в базах, созданных раньше: CREATE TABLE IF NOT EXISTS их не добавит.
+NEW_COLUMNS = (
+    ("packages", "base_version", "INTEGER"),
+    ("packages", "starts", "INTEGER NOT NULL DEFAULT 0"),
+    ("packages", "delivered", "INTEGER NOT NULL DEFAULT 1"),  # старые пакеты на Mac не отправляем
+    ("chrome_jobs", "attempts", "INTEGER NOT NULL DEFAULT 0"),
+)
 
-PACKAGE_FIELDS = {"status", "path", "tg_message_id"}
+# Запрос отклика через Chrome ещё в работе: повторное нажатие кнопки не ставит второй.
+CHROME_TAKEN = ("claimed", "building", "filling")
+CHROME_ACTIVE = ("requested", *CHROME_TAKEN)
+# Столько раз Mac может взять запрос и бросить его, потом запрос неудачный.
+CHROME_MAX_ATTEMPTS = 5
+# Столько раз одну сборку начинают заново после перезапуска: дальше, похоже, она его и вызывает.
+PACKAGE_MAX_STARTS = 4
+
+PACKAGE_FIELDS = {"status", "path", "tg_message_id", "starts"}
 
 
 def now_iso() -> str:
@@ -178,6 +196,11 @@ class Database:
         self._conn.row_factory = aiosqlite.Row
         await self._conn.execute("PRAGMA journal_mode=WAL")
         await self._conn.executescript(SCHEMA)
+        for table, column, ddl in NEW_COLUMNS:
+            async with self._conn.execute(f"PRAGMA table_info({table})") as cur:
+                have = {row["name"] for row in await cur.fetchall()}
+            if column not in have:
+                await self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -422,28 +445,27 @@ class Database:
 
     # --- пакеты отклика ---
 
+    async def _write_returning(self, sql: str, args: tuple[Any, ...]) -> aiosqlite.Row | None:
+        """Запись с RETURNING: первая строка ответа или None. Запрос и чтение идут одним шагом: соединение
+        общее, и commit соседней задачи между ними упал бы («SQL statements in progress»)."""
+        rows = list(await self.conn.execute_fetchall(sql, args))
+        await self.conn.commit()
+        return rows[0] if rows else None
+
     # --- отклик через Chrome ---
 
     async def chrome_request(self, slug: str, url: str) -> tuple[int, bool]:
         """Ставит запрос отклика через Chrome. Возвращает (id, новый ли). Пока прежний запрос по этой
-        вакансии в работе, второй не ставится. Взятый Mac запрос без вестей больше часа (Mac уснул,
-        оборвался туннель) считается неудачным, и нажатие ставит новый."""
+        вакансии в работе, второй не ставится: брошенный Mac запрос вернёт в очередь chrome_recover."""
         ts = now_iso()
-        await self.conn.execute(
-            "UPDATE chrome_jobs SET status = 'failed', note = 'Mac не ответил за час', updated_at = ?"
-            " WHERE slug = ? AND status IN ('claimed', 'building', 'filling') AND updated_at < ?",
-            (ts, slug, (datetime.now(UTC) - CHROME_STALE).isoformat(timespec="seconds")),
-        )
         marks = ", ".join("?" * len(CHROME_ACTIVE))
         # Одним запросом: двойное нажатие не ставит двух заявок.
-        async with self.conn.execute(
+        row = await self._write_returning(
             "INSERT INTO chrome_jobs (slug, status, url, created_at, updated_at)"
             f" SELECT ?, 'requested', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM chrome_jobs WHERE slug = ? AND status IN ({marks}))"
             " RETURNING id",
             (slug, url, ts, ts, slug, *CHROME_ACTIVE),
-        ) as cur:
-            row = await cur.fetchone()
-        await self.conn.commit()
+        )
         if row:
             return row[0], True
         async with self.conn.execute(
@@ -453,16 +475,42 @@ class Database:
             (job_id,) = await cur.fetchone()
         return job_id, False
 
-    async def chrome_claim(self) -> dict[str, Any] | None:
-        """Самый старый запрос в статусе requested переходит в claimed и возвращается; иначе None."""
+    async def chrome_recover(self) -> list[dict[str, Any]]:
+        """Возвращает в очередь запросы, которые Mac взял и бросил. Mac работает по одному запросу, и раз
+        просит новый, прежний у него не в работе: перезагрузка, сбой воркера, потерянный ответ сервера.
+        Возвращает запросы, исчерпавшие попытки: они стали failed."""
+        marks = ", ".join("?" * len(CHROME_TAKEN))
         async with self.conn.execute(
-            "UPDATE chrome_jobs SET status = 'claimed', updated_at = ?"
-            " WHERE id = (SELECT id FROM chrome_jobs WHERE status = 'requested' ORDER BY id LIMIT 1)"
-            " RETURNING id, slug, status, url, note, created_at, updated_at",
-            (now_iso(),),
+            f"SELECT id FROM chrome_jobs WHERE status IN ({marks}) ORDER BY id", CHROME_TAKEN
         ) as cur:
-            row = await cur.fetchone()
-        await self.conn.commit()
+            taken = [row["id"] for row in await cur.fetchall()]
+        dead = [job_id for job_id in taken if await self.chrome_requeue(job_id) == "failed"]
+        return [await self.chrome_job(job_id) for job_id in dead]
+
+    async def chrome_requeue(self, job_id: int, counted: bool = True) -> str:
+        """Возвращает взятый запрос в очередь; после CHROME_MAX_ATTEMPTS попыток он failed. Возвращает
+        новый статус. counted=False — попытка не считается: Mac упёрся в лимит подписки."""
+        row = await self._write_returning(
+            "UPDATE chrome_jobs SET attempts = attempts - ?, updated_at = ?,"
+            " status = CASE WHEN ? AND attempts >= ? THEN 'failed' ELSE 'requested' END"
+            " WHERE id = ? RETURNING status",
+            (0 if counted else 1, now_iso(), counted, CHROME_MAX_ATTEMPTS, job_id),
+        )
+        return row["status"]
+
+    async def chrome_claim(self, packages: bool = False) -> dict[str, Any] | None:
+        """Самый старый запрос в статусе requested переходит в claimed и возвращается; иначе None.
+        Запрос ждёт, пока сервер собирает его пакет. packages — Mac умеет забирать готовые пакеты:
+        тогда запрос ждёт и доставки пакета."""
+        row = await self._write_returning(
+            "UPDATE chrome_jobs SET status = 'claimed', attempts = attempts + 1, updated_at = ?"
+            " WHERE id = (SELECT id FROM chrome_jobs j WHERE status = 'requested' AND NOT EXISTS ("
+            "   SELECT 1 FROM packages p WHERE p.slug = j.slug"
+            "   AND (p.status = 'building' OR (? AND p.status = 'ready' AND p.delivered = 0))"
+            " ) ORDER BY id LIMIT 1)"
+            " RETURNING *",
+            (now_iso(), packages),
+        )
         return dict(row) if row else None
 
     async def chrome_job(self, job_id: int) -> dict[str, Any] | None:
@@ -477,29 +525,16 @@ class Database:
         )
         await self.conn.commit()
 
-    async def chrome_requeue_stale(self) -> int:
-        """После перезапуска сервиса взятые, но брошенные запросы не висят вечно: Mac сообщает статус
-        по ходу работы, поэтому claimed старше часа без обновлений возвращается в очередь."""
-        cur = await self.conn.execute(
-            "UPDATE chrome_jobs SET status = 'requested', updated_at = ?"
-            " WHERE status = 'claimed' AND updated_at < ?",
-            (now_iso(), (datetime.now(UTC) - CHROME_STALE).isoformat(timespec="seconds")),
-        )
-        await self.conn.commit()
-        return cur.rowcount
-
-    async def create_package(self, slug: str) -> int:
+    async def create_package(self, slug: str, base_version: int | None = None) -> int:
         """Новая версия пакета (следующий номер по вакансии) со статусом building."""
         ts = now_iso()
-        async with self.conn.execute(
-            """INSERT INTO packages (slug, version, status, created_at, updated_at)
-               SELECT ?, COALESCE(MAX(version), 0) + 1, 'building', ?, ? FROM packages WHERE slug = ?
+        row = await self._write_returning(
+            """INSERT INTO packages (slug, version, status, created_at, updated_at, base_version, delivered)
+               SELECT ?, COALESCE(MAX(version), 0) + 1, 'building', ?, ?, ?, 0 FROM packages WHERE slug = ?
                RETURNING version""",
-            (slug, ts, ts, slug),
-        ) as cur:
-            (version,) = await cur.fetchone()
-        await self.conn.commit()
-        return version
+            (slug, ts, ts, base_version, slug),
+        )
+        return row["version"]
 
     async def set_package(self, slug: str, version: int, **fields: Any) -> None:
         if not fields:
@@ -521,21 +556,41 @@ class Database:
             row = await cur.fetchone()
         return dict(row) if row else None
 
-    async def building_package(self, slug: str) -> int | None:
+    async def has_package(self, slug: str) -> bool:
+        """Пакет по вакансии уже готов или собирается."""
         async with self.conn.execute(
-            "SELECT MAX(version) FROM packages WHERE slug = ? AND status = 'building'", (slug,)
+            "SELECT 1 FROM packages WHERE slug = ? AND status IN ('building', 'ready') LIMIT 1", (slug,)
         ) as cur:
-            (version,) = await cur.fetchone()
-        return version
+            return await cur.fetchone() is not None
 
-    async def fail_stale_packages(self) -> int:
-        """После перезапуска сервиса сборка, которая шла, уже не идёт: building → failed (code restart)."""
-        async with self.conn.execute("SELECT slug, version FROM packages WHERE status = 'building'") as cur:
-            stale = [(r["slug"], r["version"]) for r in await cur.fetchall()]
-        for slug, version in stale:
-            await self.set_package(slug, version, status="failed")
-            await self.log_event("package_failed", slug, version=version, code="restart")
-        return len(stale)
+    async def building_packages(self) -> list[dict[str, Any]]:
+        """Сборки, которые ждут очереди или идут, старые первыми. На старте сервиса: оборванные прошлой
+        остановкой."""
+        async with self.conn.execute(
+            "SELECT * FROM packages WHERE status = 'building' ORDER BY created_at, rowid"
+        ) as cur:
+            return [dict(row) for row in await cur.fetchall()]
+
+    async def package_started(self, slug: str, version: int) -> None:
+        await self.conn.execute(
+            "UPDATE packages SET starts = starts + 1 WHERE slug = ? AND version = ?", (slug, version)
+        )
+        await self.conn.commit()
+
+    async def undelivered_package(self) -> dict[str, Any] | None:
+        """Готовый пакет, которого ещё нет на Mac: последняя готовая версия самой давней вакансии."""
+        async with self.conn.execute(
+            "SELECT * FROM packages p WHERE status = 'ready' AND delivered = 0 AND version ="
+            " (SELECT MAX(version) FROM packages WHERE slug = p.slug AND status = 'ready')"
+            " ORDER BY updated_at, rowid LIMIT 1"
+        ) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row else None
+
+    async def mark_delivered(self, slug: str, version: int) -> None:
+        """Пакет лежит на Mac. Более старые версии туда уже не нужны. updated_at не трогаем."""
+        await self.conn.execute("UPDATE packages SET delivered = 1 WHERE slug = ? AND version <= ?", (slug, version))
+        await self.conn.commit()
 
     # --- статистика ---
 
