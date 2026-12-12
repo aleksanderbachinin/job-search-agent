@@ -1,8 +1,8 @@
 """Отклик через Chrome: серверная часть.
 
-Кнопка «🌐 Откликнуться через Chrome» в боте ставит запрос в таблицу chrome_jobs и, если пакета ещё
-нет, сразу запускает его сборку на сервере. Mac владельца (`cli chrome-worker`, модуль
-chrome_worker.py) через API ниже забирает готовые пакеты в папку откликов, затем запросы, открывает
+Кнопка «🌐 Откликнуться через Chrome» в боте ставит запрос в таблицу chrome_jobs и, если резюме или
+письма ещё нет, сразу запускает их сборку на сервере. Mac владельца (`cli chrome-worker`, модуль
+chrome_worker.py) через API ниже забирает готовые резюме и письма в папку откликов, затем запросы, открывает
 Chrome и заполняет форму. Отправляет форму владелец сам.
 
 API не выставлен наружу: Caddy пропускает только вебхук Hirify и /healthz, сервис слушает 127.0.0.1.
@@ -151,7 +151,8 @@ def chrome_router(db: Database, token: str, notify: Notify) -> APIRouter:
 
     @router.post("/packages/next")
     async def next_package(authorization: str | None = Header(default=None)) -> dict[str, Any]:
-        """Готовый пакет, которого ещё нет на Mac: файлы в base64 и вакансия для имени папки."""
+        """Готовое резюме или письмо, которого ещё нет на Mac: файлы в base64 и вакансия для имени папки.
+        filename — имя PDF, у письма None."""
         check(authorization)
         while row := await db.undelivered_package():
             slug, version = row["slug"], row["version"]
@@ -242,7 +243,7 @@ def render_result(v: Vacancy, job: dict[str, Any]) -> str:
     if job["status"] == "filled":
         return f"🌐 Форма заполнена: {head}\n{note}".rstrip()
     if job["status"] == "unsaved":
-        return f"📁 Резюме не сохранилось в папку на Mac: {head}\n{note}".rstrip()
+        return f"📁 Файлы отклика не сохранились в папку на Mac: {head}\n{note}".rstrip()
     if job["status"] == "requested":
         return f"⏳ Отклик ждёт в очереди: {head}\n{note}".rstrip()
     return f"🌐 Не получилось: {head}\n{note}".rstrip()

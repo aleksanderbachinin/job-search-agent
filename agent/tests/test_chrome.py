@@ -20,6 +20,7 @@ from aiogram.methods import EditMessageText, SendMessage
 from fastapi import FastAPI
 
 from jobagent import chrome_worker as cw
+from jobagent import package_store
 from jobagent.bot import kb_new, make_dispatcher
 from jobagent.chrome import apply_url, can_offer, chrome_router, is_hh_vacancy, render_result, vacancy_payload
 from test_bot import OWNER, SLUG, VID, FakeHirify, Harness, events, h, hirify, shown  # noqa: F401 (h, hirify: фикстуры)
@@ -282,7 +283,7 @@ async def test_packages_api_needs_token(db, api):
 
 def package_on_server(path, pdf=b"%PDF-1"):
     path.mkdir(parents=True)
-    (path / "check.json").write_text(json.dumps({"filename": "cv.pdf"}))
+    (path / "check.json").write_text(json.dumps({"filename": "cv.pdf", "letter": {}}))
     (path / "cv.pdf").write_bytes(pdf)
     for name in ("resume.md", "letter.md", "experience_map.md"):
         (path / name).write_text(name)
@@ -339,7 +340,7 @@ def test_render_result_escapes_note():
     assert "&lt;AI&gt;" in text and "&lt;b&gt;" in text and len(text.splitlines()) == 2
     assert render_result(v, {"status": "failed", "note": None}) == "🌐 Не получилось: «PM &lt;AI&gt;»"
     assert render_result(v, {"status": "requested", "note": "лимит"}).startswith("⏳ Отклик ждёт в очереди")
-    assert render_result(v, {"status": "unsaved", "note": "OSError"}).startswith("📁 Резюме не сохранилось")
+    assert render_result(v, {"status": "unsaved", "note": "OSError"}).startswith("📁 Файлы отклика не сохранились")
 
 
 # ---------- кнопка в боте ----------
@@ -505,15 +506,16 @@ def test_load_config_requires_token_and_profile_and_tightens_mode(tmp_path):
 class FakeWorker(cw.Worker):
     def __init__(self, cfg, http, result=None, error=None):
         super().__init__(cfg, http=http)
-        self.result, self.error, self.built, self.filled_with = result, error, False, None
+        self.result, self.error, self.built, self.filled_with = result, error, None, None
 
-    async def build_package(self, job, vacancy):
-        self.built = True
+    async def build_package(self, job, vacancy, kind):
+        self.built = kind
         folder = self.cfg.applications_dir / "pkg"
         folder.mkdir(parents=True, exist_ok=True)
         if self.error:
             raise self.error
-        return folder, folder / "cv.pdf", "letter"
+        (folder / "letter.md").write_text("letter")
+        return cw.Package(folder, folder / "cv.pdf", folder / "letter.md")
 
     async def fill(self, job, vacancy, folder, pdf, letter):
         self.filled_with = (folder, pdf, letter)
@@ -777,7 +779,10 @@ async def test_tunnel_that_does_not_come_up_is_a_network_error(monkeypatch):
 
 
 def server_package(version=1, pdf=b"%PDF-1", filename="cv.pdf", letter="Dear team"):
-    files = {filename: pdf, "letter.md": letter.encode(), "resume.md": b"# CV", "experience_map.md": b"map"}
+    """Документы с сервера: с filename=None только письмо, с letter=None только резюме."""
+    files = {filename: pdf, "resume.md": b"# CV", "experience_map.md": b"map"} if filename else {}
+    if letter is not None:
+        files["letter.md"] = letter.encode()
     return {
         "package": {
             "slug": SLUG, "version": version, "filename": filename,
@@ -815,6 +820,112 @@ async def test_new_version_gets_its_own_folder_and_wins(tmp_path):
     assert (first / "letter.md").read_text() == "правка руками"
 
 
+def saved_folders(tmp_path) -> dict[str, set[str]]:
+    return {p.name: {f.name for f in p.iterdir()} for p in (tmp_path / "apps").glob("*/*")}
+
+
+RESUME_ON_MAC = {"cv.pdf", "resume.md", "experience_map.md", "APPLY.md", "package.json"}
+
+
+@pytest.mark.parametrize("letter_first", [False, True])
+async def test_resume_and_letter_land_in_one_folder(tmp_path, letter_first):
+    parts = [server_package(1, letter=None), server_package(2, filename=None)]
+    w = make_worker(tmp_path, [], parts[::-1] if letter_first else parts, result=FILLED)
+    await w.run_once()
+    assert saved_folders(tmp_path) == {"Acme_PM": RESUME_ON_MAC | {"letter.md"}}
+    folder, pdf, letter = w.filled_with
+    assert not w.built and pdf == folder / "cv.pdf" and letter == "Dear team"
+    for f in folder.iterdir():
+        assert f.stat().st_mode & 0o077 == 0 or f.name in ("APPLY.md", "package.json")
+
+
+async def test_new_letter_gets_full_folder_with_the_same_resume(tmp_path):
+    # Последняя папка всегда полная: второе письмо не заставляет искать резюме в соседней.
+    w = make_worker(tmp_path, [], [server_package(1, letter=None), server_package(2, filename=None)], result=FILLED)
+    await w.run_once()
+    first = w.filled_with[0]
+    (first / "resume.md").write_text("правка руками")
+    w = make_worker(tmp_path, [], [server_package(3, filename=None, letter="Shorter")], result=FILLED)
+    await w.run_once()
+    folder, pdf, letter = w.filled_with
+    assert folder.name == "Acme_PM_2" and pdf == folder / "cv.pdf" and pdf.read_bytes() == b"%PDF-1"
+    assert letter == "Shorter" and (folder / "resume.md").read_text() == "правка руками"
+    assert (first / "letter.md").read_text() == "Dear team"
+
+
+async def test_new_resume_keeps_the_letter(tmp_path):
+    w = make_worker(tmp_path, [], [server_package()], result=FILLED)
+    await w.run_once()
+    w = make_worker(tmp_path, [], [server_package(2, b"%PDF-2", letter=None)], result=FILLED)
+    await w.run_once()
+    folder, pdf, letter = w.filled_with
+    assert folder.name == "Acme_PM_2" and pdf.read_bytes() == b"%PDF-2" and letter == "Dear team"
+
+
+async def test_mac_builds_only_what_is_missing(tmp_path):
+    # Письмо на сервере не собралось: резюме с сервера остаётся, Mac дописывает только письмо.
+    w = make_worker(tmp_path, [], [server_package(letter=None)], result=FILLED)
+    await w.run_once()
+    assert w.built == "letter"
+    w = make_worker(tmp_path / "other", [], [server_package(filename=None)], result=FILLED)
+    await w.run_once()
+    assert w.built == "resume"
+
+
+async def test_renamed_pdf_does_not_expose_hand_edits_to_overwrite(tmp_path):
+    # Владелец переименовал PDF и правил resume.md: новая версия идёт в новую папку, а не поверх.
+    w = make_worker(tmp_path, [], [server_package()], result=FILLED)
+    await w.run_once()
+    first = w.filled_with[0]
+    (first / "cv.pdf").rename(first / "CV Acme.pdf")
+    (first / "resume.md").write_text("правка руками")
+    w = make_worker(tmp_path, [], [server_package(2, b"%PDF-2", letter=None)], result=FILLED)
+    await w.run_once()
+    assert (first / "resume.md").read_text() == "правка руками"
+    assert w.filled_with[0].name == "Acme_PM_2" and w.filled_with[2] == "Dear team"
+
+
+async def test_failed_write_leaves_no_torn_letter(tmp_path, monkeypatch):
+    w = make_worker(tmp_path, [], [server_package(1, letter=None)], result=FILLED)
+    await w.fetch_packages()
+
+    def no_space(*args):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(package_store.os, "replace", no_space)
+    w = make_worker(tmp_path, [], [server_package(2, filename=None)], result=FILLED)
+    await w.fetch_packages()
+    assert cw.find_package(w.cfg, SLUG).missing == "letter"
+    assert saved_folders(tmp_path) == {"Acme_PM": RESUME_ON_MAC}
+
+
+async def test_pdf_name_from_server_must_be_among_files(tmp_path):
+    bad = server_package()
+    bad["package"]["filename"] = "../../secret.pdf"
+    w = make_worker(tmp_path, [], [bad], result=FILLED)
+    await w.fetch_packages()
+    assert cw.find_package(w.cfg, SLUG) is None
+
+
+async def test_part_added_to_folder_is_not_saved_twice(tmp_path):
+    for _ in range(2):  # подтверждение потерялось уже после того, как письмо легло рядом с резюме
+        w = make_worker(tmp_path, [], [server_package(1, letter=None), server_package(2, filename=None)], result=FILLED)
+        await w.fetch_packages()
+    assert list(saved_folders(tmp_path)) == ["Acme_PM"]
+
+
+async def test_folder_saved_by_previous_version_is_still_found(tmp_path):
+    w = make_worker(tmp_path, [], [server_package()], result=FILLED)
+    await w.fetch_packages()
+    (manifest,) = (tmp_path / "apps").glob("*/*/package.json")
+    old = json.loads(manifest.read_text())
+    del old["versions"]
+    manifest.write_text(json.dumps({**old, "version": 1}))
+    w = make_worker(tmp_path, [], [server_package()], result=FILLED)
+    await w.run_once()
+    assert not w.built and list(saved_folders(tmp_path)) == ["Acme_PM"]
+
+
 async def test_package_saved_before_lost_answer_is_not_duplicated(tmp_path):
     for _ in range(2):  # сервер не получил подтверждение и прислал пакет ещё раз
         w = make_worker(tmp_path, [], [server_package()], result=FILLED)
@@ -830,7 +941,7 @@ async def test_package_that_cannot_be_saved_is_given_up_after_three_tries(tmp_pa
     assert reports == [] and cw.find_package(w.cfg, SLUG) is None
     await w.fetch_packages()
     assert reports == [{"slug": SLUG, "version": 1, "error": "ValueError, подробности в журнале Mac"}]
-    assert cw.find_package(w.cfg, SLUG, 2)  # следующий пакет доехал
+    assert cw.is_saved(w.cfg, SLUG, 2)  # следующий пакет доехал
     assert list(tmp_path.rglob("evil.pdf")) == []
 
 
@@ -892,7 +1003,7 @@ async def test_without_package_mac_builds_its_own(tmp_path):
     reports = []
     w = make_worker(tmp_path, reports, result=FILLED)
     await w.run_once()
-    assert w.built and [r["status"] for r in reports] == ["building", "filling", "filled"]
+    assert w.built == "full" and [r["status"] for r in reports] == ["building", "filling", "filled"]
 
 
 async def test_whole_path_from_press_to_filled_form(db, api, tmp_path, mac):

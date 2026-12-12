@@ -76,8 +76,8 @@ CREATE TABLE IF NOT EXISTS companies (
     updated_at TEXT NOT NULL
 );
 
--- версии пакетов отклика: status building (в очереди или собирается) / ready / failed, path — папка
--- с файлами. base_version — версия, которую переделывают; starts — сколько раз сборку начинали и не
+-- версии документов отклика: status building (в очереди или собирается) / ready / failed, path — папка
+-- с файлами. kind — resume, letter или full (оба сразу: так собирали до двух кнопок). base_version — версия, которую переделывают; starts — сколько раз сборку начинали и не
 -- закончили; delivered — 1, когда файлы уже лежат в папке откликов на Mac.
 CREATE TABLE IF NOT EXISTS packages (
     slug          TEXT NOT NULL,
@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS packages (
     base_version  INTEGER,
     starts        INTEGER NOT NULL DEFAULT 0,
     delivered     INTEGER NOT NULL DEFAULT 1,
+    kind          TEXT NOT NULL DEFAULT 'full',
     PRIMARY KEY (slug, version)
 );
 
@@ -114,6 +115,7 @@ NEW_COLUMNS = (
     ("packages", "base_version", "INTEGER"),
     ("packages", "starts", "INTEGER NOT NULL DEFAULT 0"),
     ("packages", "delivered", "INTEGER NOT NULL DEFAULT 1"),  # старые пакеты на Mac не отправляем
+    ("packages", "kind", "TEXT NOT NULL DEFAULT 'full'"),
     ("chrome_jobs", "attempts", "INTEGER NOT NULL DEFAULT 0"),
 )
 
@@ -525,14 +527,14 @@ class Database:
         )
         await self.conn.commit()
 
-    async def create_package(self, slug: str, base_version: int | None = None) -> int:
-        """Новая версия пакета (следующий номер по вакансии) со статусом building."""
+    async def create_package(self, slug: str, base_version: int | None = None, kind: str = "full") -> int:
+        """Новая версия (следующий номер по вакансии, общий для резюме и письма) со статусом building."""
         ts = now_iso()
         row = await self._write_returning(
-            """INSERT INTO packages (slug, version, status, created_at, updated_at, base_version, delivered)
-               SELECT ?, COALESCE(MAX(version), 0) + 1, 'building', ?, ?, ?, 0 FROM packages WHERE slug = ?
+            """INSERT INTO packages (slug, version, status, created_at, updated_at, base_version, kind, delivered)
+               SELECT ?, COALESCE(MAX(version), 0) + 1, 'building', ?, ?, ?, ?, 0 FROM packages WHERE slug = ?
                RETURNING version""",
-            (slug, ts, ts, base_version, slug),
+            (slug, ts, ts, base_version, kind, slug),
         )
         return row["version"]
 
@@ -556,12 +558,32 @@ class Database:
             row = await cur.fetchone()
         return dict(row) if row else None
 
-    async def has_package(self, slug: str) -> bool:
-        """Пакет по вакансии уже готов или собирается."""
+    async def has_package(self, slug: str, kind: str) -> bool:
+        """Документ этого вида (resume, letter) по вакансии уже готов или собирается."""
         async with self.conn.execute(
-            "SELECT 1 FROM packages WHERE slug = ? AND status IN ('building', 'ready') LIMIT 1", (slug,)
+            "SELECT 1 FROM packages WHERE slug = ? AND kind IN (?, 'full') AND status IN ('building', 'ready') LIMIT 1",
+            (slug, kind),
         ) as cur:
             return await cur.fetchone() is not None
+
+    async def ready_package(self, slug: str, kind: str) -> dict[str, Any] | None:
+        """Последняя готовая версия документа этого вида."""
+        async with self.conn.execute(
+            "SELECT * FROM packages WHERE slug = ? AND kind IN (?, 'full') AND status = 'ready'"
+            " ORDER BY version DESC LIMIT 1",
+            (slug, kind),
+        ) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row else None
+
+    async def package_number(self, slug: str, version: int) -> int:
+        """Номер версии для чата: свой счёт у резюме и у письма, хотя версии в базе общие."""
+        async with self.conn.execute(
+            "SELECT COUNT(*) FROM packages p JOIN packages this ON this.slug = p.slug AND this.version = ?"
+            " WHERE p.slug = ? AND p.version <= this.version AND p.kind IN (this.kind, 'full')",
+            (version, slug),
+        ) as cur:
+            return (await cur.fetchone())[0]
 
     async def building_packages(self) -> list[dict[str, Any]]:
         """Сборки, которые ждут очереди или идут, старые первыми. На старте сервиса: оборванные прошлой
@@ -578,18 +600,22 @@ class Database:
         await self.conn.commit()
 
     async def undelivered_package(self) -> dict[str, Any] | None:
-        """Готовый пакет, которого ещё нет на Mac: последняя готовая версия самой давней вакансии."""
+        """Готовый документ, которого ещё нет на Mac: последняя готовая версия своего вида, давние первыми."""
         async with self.conn.execute(
             "SELECT * FROM packages p WHERE status = 'ready' AND delivered = 0 AND version ="
-            " (SELECT MAX(version) FROM packages WHERE slug = p.slug AND status = 'ready')"
+            " (SELECT MAX(version) FROM packages WHERE slug = p.slug AND kind = p.kind AND status = 'ready')"
             " ORDER BY updated_at, rowid LIMIT 1"
         ) as cur:
             row = await cur.fetchone()
         return dict(row) if row else None
 
     async def mark_delivered(self, slug: str, version: int) -> None:
-        """Пакет лежит на Mac. Более старые версии туда уже не нужны. updated_at не трогаем."""
-        await self.conn.execute("UPDATE packages SET delivered = 1 WHERE slug = ? AND version <= ?", (slug, version))
+        """Документ лежит на Mac. Его более старые версии туда уже не нужны. updated_at не трогаем."""
+        await self.conn.execute(
+            "UPDATE packages SET delivered = 1 WHERE slug = ? AND version <= ?"
+            " AND kind = (SELECT kind FROM packages WHERE slug = ? AND version = ?)",
+            (slug, version, slug, version),
+        )
         await self.conn.commit()
 
     # --- статистика ---

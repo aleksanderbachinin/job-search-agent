@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import stat
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -90,11 +91,62 @@ def built() -> BuiltPackage:
     )
 
 
+def built_resume() -> BuiltPackage:
+    return replace(built(), letter=None, letter_text="")
+
+
+def built_letter() -> BuiltPackage:
+    return replace(
+        built(), resume=None, pdf=None, filename=None, job_employers=[], cut_steps=[],
+        removed=[Violation(path="letter[2]", code="number", detail="35")],
+    )
+
+
+async def test_resume_and_letter_are_stored_apart(db, store):
+    for version, kind, pkg, names in (
+        (1, "resume", built_resume(), {built().filename, "resume.md", "resume.json", "experience_map.md"}),
+        (2, "letter", built_letter(), {"letter.md"}),
+    ):
+        assert await store.start(SLUG, kind=kind) == version
+        path = await store.save(SLUG, version, pkg, None)
+        assert {p.name for p in path.iterdir()} == names | {"check.json", "experience_map.json"}
+        assert await store.load(SLUG, version) == pkg
+        assert (await db.get_package(SLUG, version))["kind"] == kind
+    filename, files = package_files(store.root / SLUG / "v2")
+    assert filename is None and files == {"letter.md": built().letter_text.encode()}
+    filename, files = package_files(store.root / SLUG / "v1")
+    assert filename == built().filename and set(files) == {filename, "resume.md", "experience_map.md"}
+
+
+async def test_each_kind_goes_to_mac_by_itself(db, store):
+    for kind, pkg in (("resume", built_resume()), ("letter", built_letter()), ("resume", built_resume())):
+        await store.save(SLUG, await store.start(SLUG, kind=kind), pkg, None)
+    seen = []
+    while row := await db.undelivered_package():
+        seen.append((row["kind"], row["version"]))
+        await db.mark_delivered(SLUG, row["version"])
+    assert seen == [("letter", 2), ("resume", 3)]  # резюме v1 устарело
+
+
+async def test_numbers_and_readiness_are_counted_per_kind(db, store):
+    assert await store.start(SLUG, kind="resume") == 1
+    assert await db.has_package(SLUG, "resume") and not await db.has_package(SLUG, "letter")
+    assert await db.ready_package(SLUG, "resume") is None  # ещё собирается
+    await store.save(SLUG, 1, built_resume(), None)
+    assert (await db.ready_package(SLUG, "resume"))["version"] == 1
+    assert await store.start(SLUG, kind="letter") == 2
+    assert await store.start(SLUG, kind="resume") == 3
+    assert [await db.package_number(SLUG, v) for v in (1, 2, 3)] == [1, 1, 2]
+    # Старый пакет с обоими документами считается и резюме, и письмом.
+    await store.save("old", await store.start("old"), built(), None)
+    assert await db.has_package("old", "letter") and (await db.ready_package("old", "resume"))["version"] == 1
+
+
 async def test_versions_increment(db, store):
     assert await store.start(SLUG) == 1
     assert await store.start(SLUG) == 2
     assert await store.start("other-slug") == 1
-    assert await db.has_package(SLUG) and not await db.has_package("missing")
+    assert await db.has_package(SLUG, "resume") and not await db.has_package("missing", "resume")
     row = await db.get_package(SLUG, 1)
     assert row["status"] == "building"
     assert row["path"] is None
@@ -194,6 +246,7 @@ async def test_package_tables_from_old_base_get_new_columns(tmp_path):
         await old.connect()
         assert (await old.chrome_job(1))["attempts"] == 0
         assert await old.undelivered_package() is None  # ноябрьские пакеты на Mac не едут
+        assert (await old.get_package("s", 1))["kind"] == "full"
         assert await old.create_package("s") in (2, 3)
         await old.close()
 
@@ -209,6 +262,7 @@ async def test_events_have_no_text(db, store):
     assert rows == [
         ("package_ready", SLUG, {
             "version": 1,
+            "kind": "full",
             "removed": [{"path": "jobs[0].bullets[1]", "code": "unknown_fact"}],
             "warnings": 1,
             "cut_steps": ["drop:AIC"],
@@ -245,8 +299,6 @@ async def test_slug_cannot_escape_root(store):
 
 
 async def test_side_projects_and_template_roundtrip(store):
-    from dataclasses import replace
-
     from jobagent.package_models import SideProject
 
     original = built()

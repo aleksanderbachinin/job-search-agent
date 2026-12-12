@@ -982,22 +982,22 @@ def test_stats_render_packages():
         llm_usage("claude-haiku-5-5", output_tokens=1_000_000),  # $0.50
     ]
     text = render_stats({"package_ready": 2, "package_redo": 1}, {}, "за 7 дней", usages)
-    assert "Пакеты: 2 собрано, 1 переделок, средняя стоимость $2.25" in text
+    assert "Резюме и письма: 2 собрано, 1 переделок, средняя стоимость $2.25" in text
     # Модель без цены (задана переменной окружения): средняя по известным ценам, её затраты — токенами.
     usages.append(llm_usage("claude-next", input_tokens=5, output_tokens=7, cache_read_tokens=11))
     usages.append(llm_usage("claude-next", input_tokens=1))
     text = render_stats({"package_ready": 2}, {}, "за 7 дней", usages)
     assert (
-        "Пакеты: 2 собрано, 0 переделок, средняя стоимость $2.25 без claude-next; "
+        "Резюме и письма: 2 собрано, 0 переделок, средняя стоимость $2.25 без claude-next; "
         "токены без цены: ввод 6, вывод 7, кеш чтение 11, кеш запись 0"
     ) in text
     # По подписке: денег не стоит; за период, где было и то и другое, средней нет.
-    assert "Пакеты: 2 собрано, 0 переделок\n" in render_stats({"package_ready": 2}, {}, "за 7 дней", []) + "\n"
+    assert "Резюме и письма: 2 собрано, 0 переделок\n" in render_stats({"package_ready": 2}, {}, "за 7 дней", []) + "\n"
     text = render_stats({"package_ready": 9, "llm_subscription": 30}, {}, "за 7 дней", usages[:1])
     assert "через API потрачено $4.00" in text and "средняя" not in text
     # Сборки были, но ни одна не дошла до конца: средней нет.
     text = render_stats({"package_requested": 1}, {}, "за 7 дней", usages[:1])
-    assert "Пакеты: 0 собрано, 0 переделок, потрачено $4.00" in text
+    assert "Резюме и письма: 0 собрано, 0 переделок, потрачено $4.00" in text
 
 
 def test_price_of_usage_counts_cache_tokens():
@@ -1029,7 +1029,8 @@ def test_keyboard_keeps_status_when_details_toggle():
         return [b.text for row in markup.inline_keyboard for b in row]
 
     assert texts(kb_for(v("shown"), True, package=True)) == [
-        "🔗 Открыть", "📋 Свернуть", "📇 Контакт", "✅ Откликнулся", "⏭ Пропустить", "📝 Подготовить резюме для отклика"
+        "🔗 Открыть", "📋 Свернуть", "📇 Контакт", "✅ Откликнулся", "⏭ Пропустить", "📝 Подготовить резюме для отклика",
+        "✉️ Подготовить сопроводительное письмо",
     ]
     # Без контактов кандидата сборщика пакетов нет, и кнопки тоже.
     assert "📝 Подготовить резюме для отклика" not in texts(kb_for(v("shown"), True))

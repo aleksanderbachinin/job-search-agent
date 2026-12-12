@@ -886,6 +886,81 @@ async def test_build_reports_progress_steps(fb_dir):
     assert steps == ["map", "resume", "letter", "check", "retry", "pdf"]
 
 
+# ---------- резюме и письмо по отдельности ----------
+
+
+async def test_resume_alone_is_built_without_letter(fb_dir):
+    captured, steps = [], []
+
+    async def progress(name):
+        steps.append(name)
+
+    client = queue_client(captured, [(MAP, MAP_MODEL), (resume(), GEN_MODEL), (CHECK_OK, CHECK_MODEL)])
+    pkg, usage = await builder(client, fb_dir).build(vacancy(), kind="resume", progress=progress)
+    assert [kind(b) for b in bodies(captured)] == ["map", "resume", "check"]
+    assert [step for step, _ in usage] == ["package_map", "package_resume", "package_check"]
+    assert steps == ["map", "resume", "check", "pdf"]
+    assert pkg.pdf.startswith(b"%PDF") and pkg.filename == "Bachinin_Alexander_Acme_AI_Product_Builder.pdf"
+    assert pkg.letter is None and pkg.letter_text == ""
+    assert pkg.warnings == []
+
+
+async def test_letter_follows_ready_resume_and_reuses_its_map(fb_dir):
+    ready, _, _ = await build_happy(fb_dir)
+    captured, steps = [], []
+
+    async def progress(name):
+        steps.append(name)
+
+    client = queue_client(captured, [(letter(), GEN_MODEL), (CHECK_OK, CHECK_MODEL)])
+    pkg, usage = await builder(client, fb_dir).build(vacancy(), kind="letter", resume_from=ready, progress=progress)
+    calls = bodies(captured)
+    assert [kind(b) for b in calls] == ["letter", "check"]
+    assert [step for step, _ in usage] == ["package_letter", "package_check"]
+    assert steps == ["letter", "check"]
+    assert "<resume>" in user_text(calls[0]) and "Launched a new analytics tool" in user_text(calls[0])
+    # Проверяется только письмо: резюме уже проверено своей сборкой.
+    assert not any("Launched a new analytics tool" in c["text"] for c in sent_claims(calls[1]))
+    assert pkg.req_map == ready.req_map
+    assert pkg.letter_text.startswith("Subject: AI Product Builder at Acme")
+    assert (pkg.resume, pkg.pdf, pkg.filename) == (None, None, None)
+
+
+async def test_letter_without_resume_is_built_from_facts(fb_dir):
+    captured = []
+    client = queue_client(captured, [(MAP, MAP_MODEL), (letter(), GEN_MODEL), (CHECK_OK, CHECK_MODEL)])
+    pkg, _ = await builder(client, fb_dir).build(vacancy(), kind="letter")
+    calls = bodies(captured)
+    assert [kind(b) for b in calls] == ["map", "letter", "check"]
+    assert "<resume>" not in user_text(calls[1])
+    assert pkg.letter is not None and pkg.resume is None
+
+
+async def test_letter_alone_is_retried_and_cleaned_like_before(fb_dir):
+    captured = []
+    bad = letter()
+    bad["sentences"][1]["text"] = INVENTED
+    client = queue_client(captured, [
+        (MAP, MAP_MODEL), (bad, GEN_MODEL), (CHECK_OK, CHECK_MODEL), (bad, GEN_MODEL), (CHECK_OK, CHECK_MODEL),
+    ])
+    pkg, _ = await builder(client, fb_dir).build(vacancy(), kind="letter")
+    assert [kind(b) for b in bodies(captured)] == ["map", "letter", "check", "letter", "check"]
+    assert [x.path for x in pkg.removed] == ["letter[1]"] and INVENTED not in pkg.letter_text
+
+
+async def test_redo_of_letter_passes_previous_letter_and_current_resume(fb_dir):
+    ready, _, _ = await build_happy(fb_dir)
+    client = queue_client([], [(letter(), GEN_MODEL), (CHECK_OK, CHECK_MODEL)])
+    first, _ = await builder(client, fb_dir).build(vacancy(), kind="letter", resume_from=ready)
+    captured = []
+    client = queue_client(captured, [(letter(), GEN_MODEL), (CHECK_OK, CHECK_MODEL)])
+    await builder(client, fb_dir).build(
+        vacancy(), kind="letter", resume_from=ready, previous=first, feedback="Сделай короче"
+    )
+    request = user_text(bodies(captured)[0])
+    assert "Сделай короче" in request and "<previous>" in request and "<resume>" in request
+
+
 # ---------- личные проекты и шаблон Forward Deployed ----------
 
 SIDE = [

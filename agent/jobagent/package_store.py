@@ -1,6 +1,7 @@
-"""Версии пакетов отклика: строка в таблице packages и папка `root/<slug>/v<N>/` с файлами.
+"""Версии документов отклика: строка в таблице packages и папка `root/<slug>/v<N>/` с файлами.
 
-Файлы (папки 0o700, файлы 0o600: внутри текст резюме и письма, правки и контакты):
+Версия — это резюме, письмо или (у старых и собранных на Mac) оба. Файлы лежат только те, что
+относятся к собранному (папки 0o700, файлы 0o600: внутри текст резюме и письма, правки и контакты):
   resume.json, experience_map.json — черновик резюме и карта требований как есть;
   resume.md, letter.md, experience_map.md — для чтения глазами;
   <filename>.pdf — резюме;
@@ -24,21 +25,29 @@ from typing import Any
 from .db import Database
 from .factcheck import Violation
 from .facts import FactBase
-from .package import BuiltPackage
+from .package import BuiltPackage, Kind
 from .package_models import LetterDraft, RequirementMap, ResumeDraft
 from .pdf import LOCATION_LINE, Contacts, to_markdown
 
 log = logging.getLogger(__name__)
 
 _SLUG = re.compile(r"[\w][\w.-]*")
+LETTER_FILE = "letter.md"
+RESUME_FILES = ("resume.md", "experience_map.md")  # рядом с PDF
 _STATUS_LABEL = {"closed": "закрыто", "partial": "частично", "gap": "пробел"}
 
 
 def _write(path: Path, data: bytes) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-    path.chmod(0o600)  # на случай, если файл уже был с другими правами
+    """Файл появляется целиком: сбой посреди записи не оставит обрывка письма или резюме."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.unlink(missing_ok=True)  # от прошлого сбоя, возможно с другими правами
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -75,28 +84,34 @@ def save_files(path: Path, files: dict[str, bytes]) -> None:
         _write(path / name, data)
 
 
-def write_files(path: Path, built: BuiltPackage, fb: FactBase, contacts: Contacts) -> None:
-    """Файлы для чтения глазами: PDF, resume.md, letter.md, experience_map.md. Папка — только для владельца.
+def document_files(built: BuiltPackage, fb: FactBase, contacts: Contacts) -> dict[str, bytes]:
+    """Файлы для чтения глазами. У резюме: PDF, resume.md и experience_map.md, у письма: letter.md.
 
     Строка места и языков в resume.md — по языку пакета, как в PDF.
     """
-    if Path(built.filename).name != built.filename:
-        raise ValueError("недопустимое имя PDF")
-    contacts = replace(contacts, location_line=LOCATION_LINE[built.lang])
-    save_files(path, {
-        built.filename: built.pdf,
-        "resume.md": to_markdown(built.resume, fb, contacts, built.lang).encode("utf-8"),
-        "letter.md": built.letter_text.encode("utf-8"),
-        "experience_map.md": map_to_markdown(built.req_map).encode("utf-8"),
-    })
+    files = {}
+    if built.resume is not None:
+        if Path(built.filename).name != built.filename:
+            raise ValueError("недопустимое имя PDF")
+        contacts = replace(contacts, location_line=LOCATION_LINE[built.lang])
+        files[built.filename] = built.pdf
+        files["resume.md"] = to_markdown(built.resume, fb, contacts, built.lang).encode("utf-8")
+        files["experience_map.md"] = map_to_markdown(built.req_map).encode("utf-8")
+    if built.letter is not None:
+        files[LETTER_FILE] = built.letter_text.encode("utf-8")
+    return files
 
 
-def package_files(path: Path) -> tuple[str, dict[str, bytes]]:
-    """Имя PDF и файлы пакета для чтения глазами (PDF, *.md): их Mac кладёт в папку откликов."""
-    filename = json.loads((path / "check.json").read_text(encoding="utf-8"))["filename"]
-    if Path(filename).name != filename:
-        raise ValueError("недопустимое имя PDF")
-    names = (filename, "resume.md", "letter.md", "experience_map.md")
+def package_files(path: Path) -> tuple[str | None, dict[str, bytes]]:
+    """Имя PDF (None у письма) и файлы для чтения глазами: их Mac кладёт в папку откликов."""
+    check = json.loads((path / "check.json").read_text(encoding="utf-8"))
+    filename, names = check["filename"], []
+    if filename is not None:
+        if Path(filename).name != filename:
+            raise ValueError("недопустимое имя PDF")
+        names += [filename, *RESUME_FILES]
+    if check["letter"] is not None:
+        names.append(LETTER_FILE)
     return filename, {name: (path / name).read_bytes() for name in names}
 
 
@@ -112,10 +127,12 @@ class PackageStore:
             raise ValueError("недопустимый slug")
         return self.root / slug / f"v{version}"
 
-    async def start(self, slug: str, base_version: int | None = None, feedback: str | None = None) -> int:
+    async def start(
+        self, slug: str, base_version: int | None = None, feedback: str | None = None, kind: Kind = "full"
+    ) -> int:
         """Новая версия. Правка сразу ложится на диск: сборка ждёт очереди и переживает перезапуск."""
         self._dir(slug, 1)  # проверка slug до записи в базу
-        version = await self.db.create_package(slug, base_version)
+        version = await self.db.create_package(slug, base_version, kind)
         if feedback:
             path = self._dir(slug, version)
             try:
@@ -133,13 +150,13 @@ class PackageStore:
             return None
 
     async def save(self, slug: str, version: int, built: BuiltPackage, feedback: str | None) -> Path:
-        if Path(built.filename).name != built.filename:
-            raise ValueError("недопустимое имя PDF")
         path = self._dir(slug, version)
+        files = document_files(built, self.fb, self.contacts)
         for d in (self.root, path.parent):
             _private_dir(d)
-        write_files(path, built, self.fb, self.contacts)
-        _write_json(path / "resume.json", built.resume.model_dump())
+        save_files(path, files)
+        if built.resume is not None:
+            _write_json(path / "resume.json", built.resume.model_dump())
         _write_json(path / "experience_map.json", built.req_map.model_dump())
         _write_json(
             path / "check.json",
@@ -152,7 +169,7 @@ class PackageStore:
                 "job_employers": built.job_employers,
                 "template": built.template,
                 "warnings": built.warnings,
-                "letter": built.letter.model_dump(),
+                "letter": built.letter.model_dump() if built.letter is not None else None,
             },
         )
         if feedback:
@@ -162,6 +179,7 @@ class PackageStore:
             "package_ready",
             slug,
             version=version,
+            kind=built.kind,
             removed=[{"path": v.path, "code": v.code} for v in built.removed],
             warnings=len(built.warnings),
             cut_steps=built.cut_steps,
@@ -176,17 +194,18 @@ class PackageStore:
     async def load(self, slug: str, version: int) -> BuiltPackage:
         path = self._dir(slug, version)
         check = json.loads((path / "check.json").read_text(encoding="utf-8"))
-        filename = check["filename"]
-        if Path(filename).name != filename:
-            raise ValueError("недопустимое имя PDF")
+        filename, files = package_files(path)
+        resume = None
+        if filename is not None:
+            resume = ResumeDraft.model_validate_json((path / "resume.json").read_bytes())
         return BuiltPackage(
             lang=check["lang"],
             role_type=check["role_type"],
             req_map=RequirementMap.model_validate_json((path / "experience_map.json").read_bytes()),
-            resume=ResumeDraft.model_validate_json((path / "resume.json").read_bytes()),
-            letter=LetterDraft.model_validate(check["letter"]),
-            letter_text=(path / "letter.md").read_text(encoding="utf-8"),
-            pdf=(path / filename).read_bytes(),
+            resume=resume,
+            letter=LetterDraft.model_validate(check["letter"]) if check["letter"] is not None else None,
+            letter_text=files.get(LETTER_FILE, b"").decode("utf-8"),
+            pdf=files.get(filename),
             filename=filename,
             removed=[Violation(**v) for v in check["removed"]],
             warnings=check["warnings"],

@@ -31,7 +31,17 @@ from jobagent.package_store import PackageStore
 from jobagent.pdf import PackageError
 from aiogram.exceptions import TelegramNetworkError
 from jobagent.scoring import Usage
-from test_package_store import CONTACTS, DETAIL_WORD, EXPERIENCE, LETTER_WORD, RESUME_WORD, WARNING_WORD, built
+from test_package_store import (
+    CONTACTS,
+    DETAIL_WORD,
+    EXPERIENCE,
+    LETTER_WORD,
+    RESUME_WORD,
+    WARNING_WORD,
+    built,
+    built_letter,
+    built_resume,
+)
 from test_bot import FakeSession
 from test_service import CARD, db, detail  # noqa: F401 (db — фикстура)
 
@@ -48,30 +58,34 @@ USAGE = Usage(model="claude-opus-5-5", input_tokens=10, output_tokens=5, cache_r
 
 
 class FakeBuilder:
-    """Вместо PackageBuilder: отдаёт заданный пакет или бросает исключение; может ждать Event."""
+    """Вместо PackageBuilder: отдаёт резюме, письмо или заданный пакет либо бросает исключение; может
+    ждать Event."""
 
     def __init__(
         self, result=None, error: Exception | None = None, gate: asyncio.Event | None = None, retry: bool = False
     ):
-        self.result = result or built()
+        self.result = result
         self.error = error
         self.gate = gate
         self.retry = retry  # сообщить о шаге пересборки, как настоящий сборщик
         self.calls: list[dict] = []
 
-    async def build(self, v, feedback=None, previous=None, progress=None):
-        self.calls.append({"slug": v.slug, "feedback": feedback, "previous": previous})
+    async def build(self, v, feedback=None, previous=None, progress=None, kind="full", resume_from=None):
+        self.calls.append(
+            {"slug": v.slug, "kind": kind, "feedback": feedback, "previous": previous, "resume_from": resume_from}
+        )
         step = progress or (lambda name: asyncio.sleep(0))
-        if previous is None:
+        if previous is None and resume_from is None:
             await step("map")
-        await step("resume")
+        await step("letter" if kind == "letter" else "resume")
         if self.gate is not None:
             await self.gate.wait()
         if self.error is not None:
             raise self.error
-        for name in ("letter", "check", *(("retry",) if self.retry else ()), "pdf"):
+        for name in ("check", *(("retry",) if self.retry else ()), *(("pdf",) if kind != "letter" else ())):
             await step(name)
-        return self.result, [("package_map", USAGE), ("package_resume", USAGE)]
+        result = self.result or {"resume": built_resume, "letter": built_letter, "full": built}[kind]()
+        return result, [("package_map", USAGE), ("package_resume", USAGE)]
 
 
 @pytest.fixture
@@ -133,7 +147,7 @@ async def events(db, prefix="") -> list[tuple[str, dict]]:
 
 
 def is_status(m: SendMessage) -> bool:
-    return m.text.startswith("⏳ Готовлю отклик")
+    return m.text.startswith("⏳ Готовлю ")
 
 
 def notes(h) -> list[SendMessage]:
@@ -154,58 +168,151 @@ def buttons(markup) -> list[str]:
 # ---------- тесты ----------
 
 
-async def test_card_has_package_button(db):
+async def test_card_has_separate_buttons_for_resume_and_letter(db):
     v = await add_vacancy(db)
     rows = kb_new(v, package=True).inline_keyboard
-    assert [b.callback_data for b in rows[-1]] == [f"pk:{VID}"]
-    assert f"pk:{VID}" not in buttons(kb_new(v))
-    assert rows[-1][0].text == "📝 Подготовить резюме для отклика"
-    assert "Подготовить резюме для отклика" in HELP
+    assert [[(b.text, b.callback_data) for b in row] for row in rows[-2:]] == [
+        [("📝 Подготовить резюме для отклика", f"pk:{VID}")],
+        [("✉️ Подготовить сопроводительное письмо", f"lt:{VID}")],
+    ]
+    assert not {f"pk:{VID}", f"lt:{VID}"} & set(buttons(kb_new(v)))
+    assert "Подготовить резюме для отклика" in HELP and "Подготовить сопроводительное письмо" in HELP
 
 
-async def test_package_button_builds_and_sends(db, store, harness):
+async def test_resume_button_sends_only_resume(db, store, harness):
     await add_vacancy(db)
     h = harness()
     await h.press(f"pk:{VID}")
-    assert h.session.answers() == ["Собираю пакет, это займёт пару минут"]
+    assert h.session.answers() == ["Собираю резюме, это займёт пару минут"]
     await h.finish()
 
-    assert h.builder.calls == [{"slug": SLUG, "feedback": None, "previous": None}]
+    assert h.builder.calls == [
+        {"slug": SLUG, "kind": "resume", "feedback": None, "previous": None, "resume_from": None}
+    ]
     (doc,) = h.session.of(SendDocument)
-    pkg = built()
+    pkg = built_resume()
     assert doc.document.filename == pkg.filename
     assert doc.caption == f"Резюме v1 · {ROLE}"
     assert doc.parse_mode is None
     assert doc.reply_parameters.message_id == CARD_MSG
-    letter_msg, summary_msg = notes(h)
-    assert letter_msg.text == pkg.letter_text.strip()
-    assert letter_msg.parse_mode is None
-    assert letter_msg.reply_parameters.message_id == CARD_MSG
+    (summary_msg,) = notes(h)  # письма нет
     assert "убрал: MPSTATS, пункт 2 (unknown_fact)" in summary_msg.text
     assert pkg.warnings[0] in summary_msg.text
     assert "drop:AIC" in summary_msg.text
     assert summary_msg.parse_mode is None
-    assert buttons(summary_msg.reply_markup) == [f"rd:{VID}:1"]
-    assert buttons(letter_msg.reply_markup) == []
+    assert buttons(summary_msg.reply_markup) == [f"rd:{VID}:1"] and buttons(doc.reply_markup) == []
 
     row = await db.get_package(SLUG, 1)
-    assert row["status"] == "ready"
-    types = [t for t, _ in await events(db)]
-    assert "package_requested" in types and "package_ready" in types
-    assert dict(await events(db, "package_requested"))["package_requested"] == {"version": 1}
+    assert (row["status"], row["kind"]) == ("ready", "resume")
+    assert dict(await events(db, "package_requested"))["package_requested"] == {"version": 1, "kind": "resume"}
+    assert dict(await events(db, "package_ready"))["package_ready"]["kind"] == "resume"
     llm = [d for t, d in await events(db) if t == "llm"]
     assert [d["step"] for d in llm] == ["package_map", "package_resume"]
     assert llm[0]["model"] == USAGE.model and llm[0]["input_tokens"] == 10
     assert (await db.get(SLUG)).status == "shown"  # пакет не отклик
 
 
-async def test_redo_button_on_letter_when_summary_empty(db, harness):
+async def test_letter_button_sends_only_letter(db, store, harness):
     await add_vacancy(db)
-    h = harness(FakeBuilder(replace(built(), removed=[], warnings=[], cut_steps=[])))
+    h = harness()
+    await h.press(f"lt:{VID}")
+    assert h.session.answers() == ["Собираю письмо, это займёт пару минут"]
+    await h.finish()
+    (call,) = h.builder.calls
+    assert call["kind"] == "letter" and call["resume_from"] is None  # резюме нет: по файлу опыта
+    assert h.session.of(SendDocument) == []
+    letter_msg, summary_msg = notes(h)
+    assert letter_msg.text == built().letter_text.strip() and letter_msg.parse_mode is None
+    assert letter_msg.reply_parameters.message_id == CARD_MSG
+    assert "убрал: письмо, предложение 3 (number: 35)" in summary_msg.text
+    assert buttons(summary_msg.reply_markup) == [f"rd:{VID}:1"] and buttons(letter_msg.reply_markup) == []
+    assert (await db.get_package(SLUG, 1))["kind"] == "letter"
+    assert status_texts(h)[-1].startswith("✅ Письмо v1 готово")
+
+
+async def test_letter_pressed_after_resume_waits_for_it_and_uses_it(db, store, harness):
+    await add_vacancy(db)
+    gate = asyncio.Event()
+    h = harness(FakeBuilder(gate=gate))
+    await h.press(f"pk:{VID}")
+    await h.press(f"lt:{VID}")
+    assert h.session.answers() == ["Собираю резюме, это займёт пару минут", "В очереди на сборку, впереди: 1"]
+    gate.set()
+    await h.finish()
+    resume_call, letter_call = h.builder.calls
+    assert (resume_call["kind"], letter_call["kind"]) == ("resume", "letter")
+    assert letter_call["resume_from"] == await store.load(SLUG, 1)
+    # Свой счёт версий: первое письмо — v1, хотя в базе это версия 2.
+    heads = [t.splitlines()[0] for t in status_texts(h)]
+    assert any(x.startswith("✅ Письмо v1 готово") for x in heads)
+    assert not any("карта требований" in t for t in status_texts(h) if "исьмо v1" in t)
+
+
+async def test_letter_is_built_when_queued_resume_failed(db, harness):
+    class ResumeFails(FakeBuilder):
+        async def build(self, v, kind="full", **kw):
+            if kind == "resume":
+                raise PackageError("x", code="composition")
+            return await super().build(v, kind=kind, **kw)
+
+    await add_vacancy(db)
+    h = harness(ResumeFails())
+    await h.press(f"pk:{VID}")
+    await h.press(f"lt:{VID}")
+    await h.finish()
+    assert [(await db.get_package(SLUG, v))["status"] for v in (1, 2)] == ["failed", "ready"]
+    assert h.builder.calls[0]["resume_from"] is None
+
+
+async def test_old_package_redo_keeps_both_buttons_busy(db, store, harness):
+    await add_vacancy(db)
+    await store.save(SLUG, await store.start(SLUG), built(), None)
+    gate = asyncio.Event()
+    h = harness(FakeBuilder(gate=gate))
+    await h.press(f"rd:{VID}:1")
+    await h.reply(next(iter(h.runner.pending_redo)), "короче")
+    await h.press(f"pk:{VID}")
+    await h.press(f"lt:{VID}")
+    assert h.session.answers()[-2:] == ["Уже собираю резюме", "Уже собираю письмо"]
+    gate.set()
+    await h.finish()
+    assert [c["kind"] for c in h.builder.calls] == ["full"]
+
+
+async def test_unreadable_resume_does_not_block_letter(db, store, harness):
+    await add_vacancy(db)
+    path = await store.save(SLUG, await store.start(SLUG, kind="resume"), built_resume(), None)
+    (path / "check.json").write_text("{")
+    h = harness()
+    await h.press(f"lt:{VID}")
+    await h.finish()
+    assert h.builder.calls[0]["resume_from"] is None
+    assert (await db.get_package(SLUG, 2))["status"] == "ready"
+
+
+async def test_redo_of_letter_keeps_kind_and_takes_latest_resume(db, store, harness):
+    await add_vacancy(db)
+    await store.save(SLUG, await store.start(SLUG, kind="letter"), built_letter(), None)
+    await store.save(SLUG, await store.start(SLUG, kind="resume"), built_resume(), None)
+    h = harness()
+    await h.press(f"rd:{VID}:1")
+    (ask,) = h.session.of(SendMessage)
+    assert ask.text == "Что поправить в письме v1?"
+    await h.reply(next(iter(h.runner.pending_redo)), "короче")
+    await h.finish()
+    (call,) = h.builder.calls
+    assert call["kind"] == "letter" and call["previous"] == await store.load(SLUG, 1)
+    assert call["resume_from"] == await store.load(SLUG, 2)
+    assert status_texts(h)[-1].startswith("✅ Письмо v2 готово")
+
+
+async def test_redo_button_is_on_document_when_there_is_nothing_else(db, harness):
+    await add_vacancy(db)
+    h = harness(FakeBuilder(replace(built_resume(), removed=[], warnings=[], cut_steps=[])))
     await h.press(f"pk:{VID}")
     await h.finish()
-    (letter_msg,) = notes(h)
-    assert buttons(letter_msg.reply_markup) == [f"rd:{VID}:1"]
+    (doc,) = h.session.of(SendDocument)
+    assert notes(h) == [] and buttons(doc.reply_markup) == [f"rd:{VID}:1"]
 
 
 async def test_second_press_while_building_says_already(db, harness):
@@ -217,7 +324,7 @@ async def test_second_press_while_building_says_already(db, harness):
     await h.press(f"pk:{VID}")
     await asyncio.sleep(0)
     assert sorted(h.session.answers()) == sorted(
-        ["Собираю пакет, это займёт пару минут", "Уже собираю", "Уже собираю"]
+        ["Собираю резюме, это займёт пару минут", "Уже собираю резюме", "Уже собираю резюме"]
     )
     gate.set()
     await h.finish()
@@ -241,7 +348,7 @@ async def test_redo_uses_requested_version(db, store, harness):
 
     await h.press(f"rd:{VID}:1")
     (ask,) = h.session.of(SendMessage)
-    assert ask.text == "Что поправить в версии 1?"
+    assert ask.text == "Что поправить в резюме и письме v1?"
     assert ask.reply_markup.force_reply is True
     ask_id = next(mid for mid, target in h.runner.pending_redo.items() if target == (SLUG, 1))
 
@@ -252,11 +359,12 @@ async def test_redo_uses_requested_version(db, store, harness):
     assert call["previous"] == await store.load(SLUG, 1)
     assert (await db.get_package(SLUG, 3))["status"] == "ready"
     (doc,) = h.session.of(SendDocument)
-    assert doc.caption.startswith("Резюме v3 · ")
+    assert call["kind"] == "full"  # старый пакет переделывается целиком, как и собирался
+    assert doc.caption.startswith("Резюме с письмом v3 · ")
     assert f"rd:{VID}:3" in buttons(h.session.of(SendMessage)[-1].reply_markup)
     assert ask_id not in h.runner.pending_redo
     assert dict(await events(db, "package_redo"))["package_redo"] == {
-        "version": 3, "base_version": 1, "feedback_len": len("письмо короче"),
+        "version": 3, "kind": "full", "base_version": 1, "feedback_len": len("письмо короче"),
     }
 
 
@@ -309,7 +417,7 @@ async def test_build_error_reports_code(db, harness, caplog):
     await h.finish()
 
     (msg,) = notes(h)
-    assert msg.text == "Пакет не собрался: composition"
+    assert msg.text == "Резюме v1 не собралось: composition"
     assert msg.reply_parameters.message_id == CARD_MSG
     assert h.session.of(SendDocument) == []
     assert (await db.get_package(SLUG, 1))["status"] == "failed"
@@ -333,7 +441,7 @@ async def test_unexpected_error_reports_code_without_text(db, harness, caplog, e
     await h.press(f"pk:{VID}")
     await h.finish()
     (msg,) = notes(h)
-    assert msg.text == f"Пакет не собрался: {code}"
+    assert msg.text == f"Резюме v1 не собралось: {code}"
     assert dict(await events(db, "package_failed"))["package_failed"] == {"version": 1, "code": code}
     assert "секретный текст" not in caplog.text
     assert "секретный текст" not in json.dumps(await events(db), ensure_ascii=False)
@@ -351,9 +459,9 @@ async def test_save_error_fails_package(db, store, harness, monkeypatch):
     await h.finish()
     assert (await db.get_package(SLUG, 1))["status"] == "failed"
     assert dict(await events(db, "package_failed"))["package_failed"] == {"version": 1, "code": "save_error"}
-    assert [m.text for m in notes(h)] == ["Пакет не собрался: save_error"]
+    assert [m.text for m in notes(h)] == ["Резюме v1 не собралось: save_error"]
     # статус показывает, что сборка прошла, а упало сохранение
-    assert status_texts(h)[-1].splitlines()[0].startswith("❌ Отклик v1 не собрался: save_error")
+    assert status_texts(h)[-1].splitlines()[0].startswith("❌ Резюме v1 не собралось: save_error")
     assert status_texts(h)[-1].splitlines()[-1] == "✗ сохранение и отправка"
 
 
@@ -364,7 +472,7 @@ async def test_caption_and_texts_within_telegram_limits(db, harness):
     long_letter = "\n\n".join(paragraph.strip() for _ in range(6))
     pkg = replace(built(), letter_text=long_letter, warnings=[f"⚠️ проверь: {i} " + "x" * 300 for i in range(30)])
     h = harness(FakeBuilder(pkg))
-    await h.press(f"pk:{VID}")
+    await h.press(f"lt:{VID}")
     await h.finish()
 
     (doc,) = h.session.of(SendDocument)
@@ -394,7 +502,7 @@ async def test_only_shown_vacancy_is_built(db, harness):
     await h.press(f"pk:{VID}")
     await h.finish()
     assert h.builder.calls == []
-    assert h.session.answers() and h.session.answers()[0] != "Собираю пакет, это займёт пару минут"
+    assert h.session.answers() and h.session.answers()[0] != "Собираю резюме, это займёт пару минут"
     assert await db.get_package(SLUG, 1) is None
 
 
@@ -462,9 +570,9 @@ async def test_presses_for_other_vacancies_wait_in_queue(db, harness):
     await h.press(f"pk:{VID + 1}")
     await h.press(f"pk:{VID + 1}")
     assert h.session.answers() == [
-        "Собираю пакет, это займёт пару минут", "В очереди на сборку, впереди: 1", "Уже собираю",
+        "Собираю резюме, это займёт пару минут", "В очереди на сборку, впереди: 1", "Уже собираю резюме",
     ]
-    assert await db.has_package("1071420-other") and v.slug == SLUG
+    assert await db.has_package("1071420-other", "resume") and v.slug == SLUG
     gate.set()
     await h.finish()
     assert [c["slug"] for c in h.builder.calls] == [SLUG, "1071420-other"]
@@ -559,7 +667,7 @@ async def test_login_error_fails_with_hint(db, harness):
     await h.press(f"pk:{VID}")
     await h.finish()
     (msg,) = notes(h)
-    assert msg.text.startswith("Пакет не собрался: claude_login") and "токен" in msg.text
+    assert msg.text.startswith("Резюме v1 не собралось: claude_login") and "токен" in msg.text
     assert (await db.get_package(SLUG, 1))["status"] == "failed"
 
 
@@ -573,30 +681,33 @@ async def test_subscription_usage_is_not_counted_as_api_cost(db, harness):
     assert [d["step"] for t, d in await events(db, "llm_subscription")] == ["package_map", "package_resume"]
 
 
-async def test_prepare_builds_once_and_only_by_subscription(db, harness):
+async def test_prepare_builds_missing_parts_once_and_only_by_subscription(db, harness):
     # «Откликнуться через Chrome» сам запускает сборку, но не за счёт ключа API.
     v = await add_vacancy(db)
     h = harness()
     await h.runner.prepare(v)
-    assert not await db.has_package(SLUG)
+    assert await db.get_package(SLUG, 1) is None
     h.runner.subscription = True
+    await h.press(f"pk:{VID}")
     await h.runner.prepare(v)
     await h.runner.prepare(v)
     await h.finish()
-    await h.runner.prepare(v)  # готовый пакет не пересобирается
+    await h.runner.prepare(v)  # готовое не пересобирается
     await h.finish()
-    assert len(h.builder.calls) == 1
+    assert [c["kind"] for c in h.builder.calls] == ["resume", "letter"]
 
 
 async def test_builds_interrupted_by_restart_continue(db, store, harness):
     await add_vacancy(db)
-    await store.start(SLUG)
+    await store.start(SLUG, kind="resume")
+    await store.start(SLUG, kind="letter")
     await store.start("gone-slug")  # вакансии нет в базе
     h = harness()
-    assert await h.runner.resume() == 1
+    assert await h.runner.resume() == 2
     await h.finish()
-    assert (await db.get_package(SLUG, 1))["status"] == "ready"
-    assert await db.get_package(SLUG, 2) is None
+    assert [c["kind"] for c in h.builder.calls] == ["resume", "letter"]
+    assert [(await db.get_package(SLUG, v))["status"] for v in (1, 2)] == ["ready", "ready"]
+    assert await db.get_package(SLUG, 3) is None
     assert (await db.get_package("gone-slug", 1))["status"] == "failed"
     assert len(h.session.of(SendDocument)) == 1
 
@@ -646,7 +757,7 @@ async def test_stop_while_sending_says_pdf_did_not_arrive(db, harness, monkeypat
     h = harness()
     sending = asyncio.Event()
 
-    async def send(v, version, built):
+    async def send(order, built):
         sending.set()
         await asyncio.Event().wait()
 
@@ -656,7 +767,7 @@ async def test_stop_while_sending_says_pdf_did_not_arrive(db, harness, monkeypat
     (task,) = h.runner.tasks
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
-    assert "собран, но перезапуск сервиса оборвал отправку" in status_texts(h)[-1]
+    assert "собрано, но перезапуск сервиса оборвал отправку" in status_texts(h)[-1]
 
 
 async def test_cancelled_while_waiting_in_queue_leaves_it_for_next_start(db, harness):
@@ -693,10 +804,10 @@ async def test_delivery_failure_after_save_is_reported(db, harness, caplog):
     await h.press(f"pk:{VID}")
     await h.finish()
     (msg,) = notes(h)
-    assert status_texts(h)[-1].startswith("⚠️ Отклик v1 собран, но не отправлен: TelegramNetworkError")
+    assert status_texts(h)[-1].startswith("⚠️ Резюме v1 собрано, но не отправлено: TelegramNetworkError")
     assert msg.text == (
-        "Пакет v1 собран, но не отправлен: TelegramNetworkError. "
-        "Нажми «Подготовить резюме для отклика» ещё раз или возьми файлы через `cli`."
+        "Резюме v1 собрано, но не отправлено: TelegramNetworkError. "
+        "Нажми кнопку ещё раз или возьми файлы через `cli`."
     )
     assert msg.parse_mode is None
     assert (await db.get_package(SLUG, 1))["status"] == "ready"
@@ -747,12 +858,12 @@ async def test_status_message_follows_build_and_ends_ready(db, harness):
     assert {e.message_id for e in edits} == {1000}  # правится одно и то же сообщение
     assert all(e.parse_mode is None for e in edits)
     assert [current_stage(e.text) for e in edits[:-1]] == [
-        "карта требований", "резюме", "сопроводительное письмо", "проверка фактов",
+        "карта требований", "резюме", "проверка фактов",
         "PDF на одну страницу", "сохранение и отправка",
     ]
     assert "✓ проверка фактов" in edits[-2].text and "· сохранение" not in edits[-2].text
     assert "пересборка" not in "".join(e.text for e in edits)
-    assert edits[-1].text.startswith("✅ Отклик v1 готов · 0:0")
+    assert edits[-1].text.startswith("✅ Резюме v1 готово · 0:0")
     assert edits[-1].text.splitlines()[1] == f"{ROLE} · Acme"
     # итог правится после отправки пакета: «готов» значит, что файлы уже в чате
     assert h.session.calls.index(edits[-1]) > h.session.calls.index(notes(h)[-1])
@@ -775,9 +886,9 @@ async def test_redo_status_has_no_requirement_map(db, store, harness):
     await h.reply(next(iter(h.runner.pending_redo)), "письмо короче")
     await h.finish()
     texts = status_texts(h)
-    assert texts[0].startswith("⏳ Готовлю отклик v2 по правке v1")
+    assert texts[0].startswith("⏳ Готовлю резюме с письмом v2 по правке")
     assert all("карта требований" not in t for t in texts)
-    assert texts[-1].startswith("✅ Отклик v2 готов")
+    assert texts[-1].startswith("✅ Резюме с письмом v2 готово")
 
 
 async def test_status_marks_failed_step(db, harness):
@@ -786,7 +897,7 @@ async def test_status_marks_failed_step(db, harness):
     await h.press(f"pk:{VID}")
     await h.finish()
     final = status_texts(h)[-1].splitlines()
-    assert final[0].startswith("❌ Отклик v1 не собрался: composition")
+    assert final[0].startswith("❌ Резюме v1 не собралось: composition")
     assert final[-2:] == ["✓ карта требований", "✗ резюме"]  # шаги после упавшего не показываются
 
 
@@ -800,7 +911,7 @@ async def test_status_says_interrupted_on_shutdown(db, harness):
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert status_texts(h)[-1].startswith("⛔ Сборка v1 прервана перезапуском сервиса")
+    assert status_texts(h)[-1].startswith("⛔ Резюме v1: сборка прервана перезапуском сервиса")
     assert not h.runner.lock.locked()
     assert "продолжу" in status_texts(h)[-1]
     assert (await db.get_package(SLUG, 1))["status"] == "building"  # следующий старт продолжит

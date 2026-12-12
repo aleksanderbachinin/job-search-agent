@@ -227,7 +227,7 @@ def create_app(settings: Settings) -> FastAPI:
         summary = config_summary(settings, version, unevaluated_models(settings, load_evaluated_models()),
                                  packages=package_runner is not None)
         if lost:
-            summary += f"\nПрерванных сборок резюме: {len(lost)}. Когда сборка заработает, нажмите кнопку ещё раз."
+            summary += f"\nПрерванных сборок резюме и писем: {len(lost)}. Когда сборка заработает, нажмите кнопку ещё раз."
         log.info(summary.replace("\n", " | "))
         await notifier.info(summary)
         try:

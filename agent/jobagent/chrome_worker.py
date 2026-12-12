@@ -2,11 +2,11 @@
 
 Запуск: `uv run python -m jobagent.cli chrome-worker` (или launchd, см. agent/README.md).
 
-Цикл: SSH-туннель к сервису → отправить итоги, которые не ушли в прошлый раз → забрать готовые пакеты
-(резюме и письмо собирает сервер) в общую папку откликов → если открыт Chrome, забрать запрос
+Цикл: SSH-туннель к сервису → отправить итоги, которые не ушли в прошлый раз → забрать готовые резюме
+и письма (их собирает сервер) в общую папку откликов → если открыт Chrome, забрать запрос
 (POST /chrome/jobs/claim) → запустить `claude -p --chrome`, который открывает страницу отклика и
-заполняет форму данными из профиля, резюме и письмом → сообщить итог в бот. Нет готового пакета —
-Mac собирает его сам по подписке. Кнопку отправки формы агент не нажимает: это делает владелец.
+заполняет форму данными из профиля, резюме и письмом → сообщить итог в бот. Чего нет, резюме или
+письма, Mac собирает сам по подписке. Кнопку отправки формы агент не нажимает: это делает владелец.
 
 Mac с закрытой крышкой просыпается раз в 20–90 минут на несколько секунд. В это время воркер ничего не
 берёт: запрос завис бы до следующего пробуждения и держал бы всю очередь. Если Mac уснул посреди
@@ -28,7 +28,7 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
@@ -53,9 +53,9 @@ from .claude_code import (
     suspended_sec,
 )
 from .config import AGENT_DIR
-from .package import Contacts, PackageBuilder, PackageError
+from .package import Contacts, Kind, PackageBuilder, PackageError
 from .package_eval import vacancy_from_detail
-from .package_store import save_files, write_files
+from .package_store import LETTER_FILE, RESUME_FILES, document_files, save_files
 from .scoring import EXPERIENCE_DIR, MASTER_RESUME
 
 log = logging.getLogger(__name__)
@@ -363,7 +363,7 @@ FAILED_PREFIX = {
 def failure_note(e: Exception) -> str:
     """Причина сбоя для бота: код пакета или наш текст ошибки, без текстов модели."""
     if isinstance(e, PackageError):
-        return f"Пакет не собрался: {e.code}"
+        return f"Резюме или письмо не собралось: {e.code}"
     if isinstance(e, ClaudeCodeError):
         return str(e)[:500]
     return f"Сбой на Mac: {type(e).__name__}, подробности в журнале Mac"
@@ -390,42 +390,98 @@ def write_apply_md(
 # ---------- пакеты в папке откликов ----------
 
 
-def find_package(cfg: WorkerConfig, slug: str, version: int | None = None) -> tuple[Path, Path, str] | None:
-    """Папка, PDF и текст письма последнего пакета по вакансии; None, если его нет. version — искать
-    только её."""
+@dataclass(frozen=True)
+class Package:
+    """Папка вакансии и что в ней есть: резюме, письмо или оба."""
+
+    folder: Path
+    pdf: Path | None
+    letter: Path | None
+
+    @property
+    def missing(self) -> Kind | None:
+        """Чего не хватает для формы."""
+        if self.pdf is None:
+            return "resume"
+        return "letter" if self.letter is None else None
+
+
+def _manifests(cfg: WorkerConfig, slug: str) -> list[tuple[Path, dict[str, Any]]]:
+    """Папки вакансии и их package.json, последняя в конце."""
     found = []
-    for path in cfg.applications_dir.glob(f"applications_*/*/{MANIFEST}"):
+    for path in cfg.applications_dir.glob(f"applications_*/[!.]*/{MANIFEST}"):
         try:
             m = json.loads(path.read_text(encoding="utf-8"))
-            if m["slug"] != slug or (version is not None and m["version"] != version):
-                continue
-            pdf, letter = path.parent / m["pdf"], path.parent / "letter.md"
-            if pdf.is_file() and letter.is_file():
-                found.append((m["saved_at"], path.parent, pdf, letter))
+            if m["slug"] == slug:
+                # До двух кнопок версия у папки была одна.
+                versions = m["versions"] if "versions" in m else [m["version"]]
+                found.append((path.parent, {
+                    "slug": slug, "versions": versions, "pdf": m["pdf"], "saved_at": m["saved_at"],
+                }))
         except (OSError, ValueError, KeyError, TypeError):
             log.warning("Не прочитан %s", path)
-    if not found:
-        return None
-    _, folder, pdf, letter = max(found)
-    return folder, pdf, letter.read_text(encoding="utf-8")
+    return sorted(found, key=lambda x: x[1]["saved_at"])
+
+
+def _write_manifest(folder: Path, manifest: dict[str, Any]) -> None:
+    save_files(folder, {MANIFEST: json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")})
+
+
+def _package(folder: Path, manifest: dict[str, Any]) -> Package:
+    pdf = folder / manifest["pdf"] if manifest["pdf"] else None
+    letter = folder / LETTER_FILE
+    return Package(folder, pdf if pdf and pdf.is_file() else None, letter if letter.is_file() else None)
+
+
+def find_package(cfg: WorkerConfig, slug: str) -> Package | None:
+    """Последняя папка вакансии, где есть резюме или письмо; None, если такой нет."""
+    for folder, manifest in reversed(_manifests(cfg, slug)):
+        package = _package(folder, manifest)
+        if package.pdf or package.letter:
+            return package
+    return None
+
+
+def is_saved(cfg: WorkerConfig, slug: str, version: int) -> bool:
+    return any(version in m["versions"] for _, m in _manifests(cfg, slug))
 
 
 def store_package(
-    cfg: WorkerConfig, vacancy: dict[str, Any], version: int | None, url: str, pdf: str, write: Callable[[Path], None]
+    cfg: WorkerConfig, vacancy: dict[str, Any], version: int | None, url: str, pdf: str | None, files: dict[str, bytes]
 ) -> Path:
-    """Новая папка пакета в общей папке откликов. Прежние папки не трогаем: там могут быть ручные правки,
-    поэтому следующая версия получает суффикс _2, _3. Папка появляется целиком: недописанная живёт под
-    временным именем."""
+    """Резюме, письмо или оба в папку вакансии в общей папке откликов; pdf — имя файла резюме.
+
+    Если в последней папке вакансии этого документа ещё нет, он ложится туда: резюме и письмо по двум
+    кнопкам оказываются рядом. Если есть, появляется новая папка с суффиксом _2, _3, и второй документ
+    копируется в неё из прошлой. Уже лежащие файлы не перезаписываются никогда: там могут быть ручные
+    правки."""
+    if pdf is not None and pdf not in files:
+        raise ValueError("PDF нет среди файлов")
+    versions = [] if version is None else [version]
+    last = find_package(cfg, vacancy["slug"])
+    if last and not (pdf and last.pdf) and not any((last.folder / name).exists() for name in files):
+        manifest = next(m for folder, m in _manifests(cfg, vacancy["slug"]) if folder == last.folder)
+        save_files(last.folder, files)
+        _write_manifest(
+            last.folder, {**manifest, "versions": manifest["versions"] + versions, "pdf": pdf or manifest["pdf"]}
+        )
+        return last.folder
+    if last and last.pdf and not pdf:
+        pdf = last.pdf.name
+        kept = [last.folder / name for name in (pdf, *RESUME_FILES)]
+        files = {**files, **{f.name: f.read_bytes() for f in kept if f.is_file()}}
+    if last and last.letter and LETTER_FILE not in files:
+        files = {**files, LETTER_FILE: last.letter.read_bytes()}
+
     target = package_dir(cfg, vacancy)
-    part = target.with_name(f".{target.name}.part")
+    part = target.with_name(f".{target.name}.part")  # папка появляется целиком, не наполовину
     shutil.rmtree(part, ignore_errors=True)
-    write(part)
-    write_apply_md(part, url, vacancy, "Резюме и письмо готовы. Форма ещё не заполнена.")
-    manifest = {
-        "slug": vacancy["slug"], "version": version, "pdf": pdf,
+    save_files(part, files)
+    write_apply_md(part, url, vacancy, "Форма ещё не заполнена.")
+    _write_manifest(part, {
+        "slug": vacancy["slug"], "versions": versions, "pdf": pdf,
         "saved_at": datetime.now().astimezone().isoformat(),
-    }
-    (part / MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    })
     folder, n = target, 1
     while folder.exists():
         n += 1
@@ -586,7 +642,7 @@ class Worker:
     # --- пакеты ---
 
     async def fetch_packages(self) -> None:
-        """Готовые пакеты с сервера в папку откликов. Уже сохранённый только подтверждаем."""
+        """Готовые резюме и письма с сервера в папку откликов. Уже сохранённое только подтверждаем."""
         while True:
             try:
                 data = await self.post("/chrome/packages/next", {})
@@ -600,11 +656,10 @@ class Worker:
             slug, version = package["slug"], package["version"]
             done = {"slug": slug, "version": version}
             try:
-                if find_package(self.cfg, slug, version) is None:
+                if not is_saved(self.cfg, slug, version):
                     files = {name: base64.b64decode(text) for name, text in package["files"].items()}
                     folder = store_package(
-                        self.cfg, data["vacancy"], version, data["url"], package["filename"],
-                        lambda path: save_files(path, files),
+                        self.cfg, data["vacancy"], version, data["url"], package["filename"], files
                     )
                     log.info("Пакет %s v%s сохранён: %s", slug, version, folder.name)
             except (OSError, ValueError) as e:
@@ -617,8 +672,8 @@ class Worker:
                 done["error"] = f"{type(e).__name__}, подробности в журнале Mac"
             await self.post("/chrome/packages/delivered", done)
 
-    async def build_package(self, job: dict[str, Any], vacancy: dict[str, Any]) -> tuple[Path, Path, str]:
-        """Запасной путь: готового пакета нет (сборка на сервере не удалась или выключена)."""
+    async def build_package(self, job: dict[str, Any], vacancy: dict[str, Any], kind: Kind) -> Package:
+        """Запасной путь: сборка на сервере не удалась или выключена. kind — чего не хватает."""
         p = self.cfg.profile
         contacts = Contacts(
             email=p["email"], linkedin=p["linkedin"], telegram=p.get("telegram") or "", location_line=""
@@ -633,12 +688,11 @@ class Worker:
             assessment=vacancy.get("assessment") or None,
             source=vacancy.get("source") or "hirify",
         )
-        built, _ = await builder.build(v)
-        folder = store_package(
-            self.cfg, vacancy, None, job["url"], built.filename,
-            lambda path: write_files(path, built, builder.fb, contacts),
+        built, _ = await builder.build(v, kind=kind)
+        store_package(
+            self.cfg, vacancy, None, job["url"], built.filename, document_files(built, builder.fb, contacts)
         )
-        return folder, folder / built.filename, built.letter_text
+        return find_package(self.cfg, job["slug"])
 
     async def fill(self, job: dict[str, Any], vacancy: dict[str, Any], folder: Path, pdf: Path, letter: str) -> dict:
         job = {**job, "url": form_url(job["url"])}
@@ -677,12 +731,12 @@ class Worker:
         try:
             with keep_awake():
                 package = find_package(self.cfg, job["slug"])
-                if package is None:
+                if missing := package.missing if package else "full":
                     await self.report(job["id"], "building")
-                    package = await self.build_package(job, vacancy)
-                folder, pdf, letter = package
+                    package = await self.build_package(job, vacancy, missing)
+                folder, letter = package.folder, package.letter.read_text(encoding="utf-8")
                 await self.report(job["id"], "filling", f"Пакет: {folder.name}")
-                result = await self.fill(job, vacancy, folder, pdf, letter)
+                result = await self.fill(job, vacancy, folder, package.pdf, letter)
             write_apply_md(
                 folder, job["url"], vacancy,
                 f"Агент в Chrome {date.today().isoformat()}: заполняет, отправляет владелец.\n\n{render_note(result, folder)}",

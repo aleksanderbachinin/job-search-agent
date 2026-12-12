@@ -219,9 +219,9 @@ TOKEN_LABELS = {
 
 
 def render_packages(counts: dict[str, int], package_usage: list[dict[str, Any]]) -> str | None:
-    """Строка о пакетах отклика: собрано, переделок, средняя стоимость собранного пакета.
+    """Строка о резюме и письмах: собрано, переделок, средняя стоимость одного документа.
 
-    В среднюю входят и затраты сборок, которые упали: это цена одного пакета на руках.
+    В среднюю входят и затраты сборок, которые упали: это цена документа на руках.
     """
     ready = counts.get("package_ready", 0)
     redo = counts.get("package_redo", 0)
@@ -229,11 +229,11 @@ def render_packages(counts: dict[str, int], package_usage: list[dict[str, Any]])
     if not started and not package_usage:
         return None
     if not package_usage:  # по подписке: денег не стоит
-        return f"Пакеты: {ready} собрано, {redo} переделок"
+        return f"Резюме и письма: {ready} собрано, {redo} переделок"
     costs = [usage_cost(u) for u in package_usage]
     total = sum(c for c in costs if c is not None)
     unpriced = [u for u, c in zip(package_usage, costs) if c is None]
-    line = f"Пакеты: {ready} собрано, {redo} переделок"
+    line = f"Резюме и письма: {ready} собрано, {redo} переделок"
     if counts.get("llm_subscription"):  # часть собрана по подписке: средняя цена была бы ни о чём
         line += f", через API потрачено ${total:.2f}"
     else:

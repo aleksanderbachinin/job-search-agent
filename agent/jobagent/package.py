@@ -46,6 +46,8 @@ from .textchecks import pdf_filename, replace_dashes, vacancy_language
 
 # Колбэк шагов сборки для статуса в боте: map, resume, letter, check, retry, pdf.
 Progress = Callable[[str], Awaitable[None]]
+# Что собирать: резюме, письмо или оба документа сразу.
+Kind = Literal["resume", "letter", "full"]
 
 log = logging.getLogger(__name__)
 
@@ -174,7 +176,7 @@ LETTER_INSTRUCTIONS = f"""Ты пишешь сопроводительное п�
 - subject и closing идут без номеров фактов, поэтому в них нет чисел и названий, кроме компании
   и роли из запроса. Годы опыта и названия продуктов из гайда для темы здесь не пиши: тему с
   ними код заменит на название роли.
-- Письмо не противоречит резюме <resume>: те же факты, те же роли.
+- Если в запросе есть резюме <resume>, письмо ему не противоречит: те же факты, те же роли.
 - Требования со статусом gap в карте не закрывай: пробел не маскируется.
 - Нет символов — и – нигде, тема включительно. Не больше 300 слов. Нет фраз из таблицы «Avoid».
 - Название компании и роли бери из запроса. Если компания скрыта, не называй её.
@@ -228,14 +230,17 @@ def fallback_subject(role: str, company: str | None, lang: Lang) -> str:
 
 @dataclass
 class BuiltPackage:
+    """Собранные документы. У письма без резюме resume, pdf и filename — None, у резюме без письма
+    letter — None, а letter_text пуст."""
+
     lang: Lang
     role_type: RoleType
     req_map: RequirementMap
-    resume: ResumeDraft
-    letter: LetterDraft
+    resume: ResumeDraft | None
+    letter: LetterDraft | None
     letter_text: str
-    pdf: bytes
-    filename: str
+    pdf: bytes | None
+    filename: str | None
     removed: list[Violation]
     warnings: list[str]
     cut_steps: list[str]
@@ -244,6 +249,12 @@ class BuiltPackage:
     job_employers: list[str] = field(default_factory=list)
     # Шаблон резюме: "fde" для семейства forward_deployed, None — обычная сборка.
     template: str | None = None
+
+    @property
+    def kind(self) -> Kind:
+        if self.resume is None:
+            return "letter"
+        return "resume" if self.letter is None else "full"
 
 
 def is_forward_deployed(v: Vacancy) -> bool:
@@ -403,15 +414,19 @@ def _needs_retry(x: Violation) -> bool:
     return not (x.code == "title" and _is_letter_path(x.path))
 
 
-def _semantic_claims(resume: ResumeDraft, letter: LetterDraft) -> list[tuple[str, Claim]]:
+def _semantic_claims(resume: ResumeDraft | None, letter: LetterDraft | None) -> list[tuple[str, Claim]]:
     """Утверждения для проверки смысла: всё с номерами фактов, все предложения письма и
     утверждения письма без номеров (тема, финал)."""
-    out: list[tuple[str, Claim]] = [(f"summary[{i}]", c) for i, c in enumerate(resume.summary)]
-    for i, job in enumerate(resume.jobs):
-        out += [(f"jobs[{i}].bullets[{j}]", c) for j, c in enumerate(job.bullets)]
-    out += [(f"skills[{i}]", c) for i, c in enumerate(resume.skills)]
-    out += [(f"side_projects[{i}]", c) for i, c in enumerate(resume.side_projects)]
-    out = [(path, c) for path, c in out if c.facts]
+    out: list[tuple[str, Claim]] = []
+    if resume is not None:
+        out += [(f"summary[{i}]", c) for i, c in enumerate(resume.summary)]
+        for i, job in enumerate(resume.jobs):
+            out += [(f"jobs[{i}].bullets[{j}]", c) for j, c in enumerate(job.bullets)]
+        out += [(f"skills[{i}]", c) for i, c in enumerate(resume.skills)]
+        out += [(f"side_projects[{i}]", c) for i, c in enumerate(resume.side_projects)]
+        out = [(path, c) for path, c in out if c.facts]
+    if letter is None:
+        return out
     out += [(f"letter[{i}]", s) for i, s in enumerate(letter.sentences)]
     if letter.subject is not None:
         out.append(("letter.subject", Claim(text=letter.subject, facts=[])))
@@ -558,14 +573,14 @@ class PackageBuilder:
         )
 
     async def _letter(
-        self, ctx: _Context, resume: ResumeDraft, rejected: tuple[LetterDraft, list[Violation]] | None = None
+        self, ctx: _Context, resume: ResumeDraft | None, rejected: tuple[LetterDraft, list[Violation]] | None = None
     ) -> tuple[LetterDraft, Usage]:
         company = f"Компания: {ctx.company}." if ctx.company else "Компания скрыта: не называй её."
         parts = [
             f"Язык письма: {ctx.lang}. {company} Роль: {ctx.role}.",
             f"Обращение: {ctx.salutation}",
             "<requirement_map>\n" + ctx.req_map.model_dump_json(indent=1) + "\n</requirement_map>",
-            "<resume>\n" + resume.model_dump_json(indent=1) + "\n</resume>",
+            "<resume>\n" + resume.model_dump_json(indent=1) + "\n</resume>" if resume is not None else "",
             ctx.vacancy,
             _redo_block(ctx.previous.letter if ctx.previous else None, ctx.feedback),
         ]
@@ -579,11 +594,14 @@ class PackageBuilder:
         return letter.model_copy(update={"salutation": ctx.salutation}), usage
 
     async def _check(
-        self, ctx: _Context, resume: ResumeDraft, letter: LetterDraft, warnings: list[str]
+        self, ctx: _Context, resume: ResumeDraft | None, letter: LetterDraft | None, warnings: list[str]
     ) -> tuple[list[Violation], Usage | None]:
-        """Проверка кодом и проверка смысла одним вызовом check_model на весь пакет."""
-        violations = check_resume(resume, ctx.req_map, self.fb, ctx.lang, allowed_headlines(self.fb, ctx.template))
-        violations += check_letter(letter, ctx.req_map, self.fb, ctx.lang, ctx.company, ctx.role)
+        """Проверка кодом и проверка смысла одним вызовом check_model на всё, что собрано."""
+        violations: list[Violation] = []
+        if resume is not None:
+            violations += check_resume(resume, ctx.req_map, self.fb, ctx.lang, allowed_headlines(self.fb, ctx.template))
+        if letter is not None:
+            violations += check_letter(letter, ctx.req_map, self.fb, ctx.lang, ctx.company, ctx.role)
         claims = _semantic_claims(resume, letter)
         items = [
             {
@@ -621,10 +639,14 @@ class PackageBuilder:
         feedback: str | None = None,
         previous: BuiltPackage | None = None,
         progress: Progress | None = None,
+        kind: Kind = "full",
+        resume_from: BuiltPackage | None = None,
     ) -> tuple[BuiltPackage, list[tuple[str, Usage]]]:
-        """Собирает пакет. При PackageError затраты уже сделанных вызовов лежат в err.usages.
+        """Собирает резюме, письмо или оба. При PackageError затраты уже сделанных вызовов лежат в err.usages.
 
-        progress, если задан, вызывается перед каждым шагом с его кодом."""
+        progress, если задан, вызывается перед каждым шагом с его кодом. resume_from — готовое резюме
+        по этой вакансии: письмо пишется под него и берёт его карту требований. Без него письмо
+        опирается только на файл опыта."""
         usage: list[tuple[str, Usage]] = []
 
         async def step(name: str) -> None:
@@ -632,7 +654,7 @@ class PackageBuilder:
                 await progress(name)
 
         try:
-            return await self._build(v, feedback, previous, usage, step), usage
+            return await self._build(v, feedback, previous, usage, step, kind, resume_from), usage
         except PackageError as err:
             # Затраты вызова, на котором сборка упала, приходят в самом исключении.
             err.usages = usage + err.usages
@@ -645,6 +667,8 @@ class PackageBuilder:
         previous: BuiltPackage | None,
         usage: list[tuple[str, Usage]],
         step: Progress,
+        kind: Kind,
+        resume_from: BuiltPackage | None,
     ) -> BuiltPackage:
         """Сборка; затраты каждого вызова дописываются в usage сразу после ответа."""
         if not v.detail:
@@ -655,8 +679,8 @@ class PackageBuilder:
         vacancy = "<vacancy>\n" + vacancy_for_prompt(v.detail, v.feeds) + "\n</vacancy>"
         warnings: list[str] = []
 
-        if previous is not None:
-            req_map = previous.req_map
+        if known := resume_from or previous:
+            req_map = known.req_map
         else:
             await step("map")
             req_map, u = await self._map(v, vacancy)
@@ -670,12 +694,17 @@ class PackageBuilder:
             vacancy=vacancy, req_map=req_map, feedback=feedback, previous=previous, template=template,
         )
 
-        await step("resume")
-        resume, u = await self._resume(ctx)
-        usage.append(("package_resume", u))
-        await step("letter")
-        letter, u = await self._letter(ctx, resume)
-        usage.append(("package_letter", u))
+        resume = letter = None
+        if kind != "letter":
+            await step("resume")
+            resume, u = await self._resume(ctx)
+            usage.append(("package_resume", u))
+        # Резюме, под которое пишется письмо: своё, если собирается и оно, иначе уже готовое.
+        ready = resume_from.resume if resume_from is not None else None
+        if kind != "resume":
+            await step("letter")
+            letter, u = await self._letter(ctx, resume or ready)
+            usage.append(("package_letter", u))
         await step("check")
         violations, u = await self._check(ctx, resume, letter, warnings)
         usage.append(("package_check", u))
@@ -692,22 +721,24 @@ class PackageBuilder:
                 resume, u = await self._resume(ctx, (resume, resume_v))
                 usage.append(("package_resume", u))
             if retry_letter:
-                letter, u = await self._letter(ctx, resume, (letter, letter_v))
+                letter, u = await self._letter(ctx, resume or ready, (letter, letter_v))
                 usage.append(("package_letter", u))
             warnings.clear()
             violations, u = await self._check(ctx, resume, letter, warnings)
             usage.append(("package_check", u))
 
-        job_employers = [job.employer for job in resume.jobs]
+        job_employers = [job.employer for job in resume.jobs] if resume is not None else []
         resume, letter, removed, left = self._apply(resume, letter, violations, ctx)
         warnings += left
 
         contacts = replace(self.contacts, location_line=LOCATION_LINE[lang])
-        await step("pdf")
-        # Вёрстка reportlab синхронная и долгая: в потоке, чтобы не держать бота и вебхуки.
-        resume, pdf, cut_steps = await asyncio.to_thread(
-            fit_one_page, resume, self.fb, contacts, lang, req_map.role_type
-        )
+        pdf, cut_steps = None, []
+        if resume is not None:
+            await step("pdf")
+            # Вёрстка reportlab синхронная и долгая: в потоке, чтобы не держать бота и вебхуки.
+            resume, pdf, cut_steps = await asyncio.to_thread(
+                fit_one_page, resume, self.fb, contacts, lang, req_map.role_type
+            )
         log.info(
             "пакет %s: убрано %d, предупреждений %d, подгонка %s",
             v.slug, len(removed), len(warnings), ", ".join(cut_steps) or "нет",
@@ -718,9 +749,9 @@ class PackageBuilder:
             req_map=req_map,
             resume=resume,
             letter=letter,
-            letter_text=render_letter(letter, contacts, lang),
+            letter_text=render_letter(letter, contacts, lang) if letter is not None else "",
             pdf=pdf,
-            filename=pdf_filename(company, ctx.role),
+            filename=pdf_filename(company, ctx.role) if pdf is not None else None,
             removed=removed,
             warnings=warnings,
             cut_steps=cut_steps,
@@ -729,13 +760,9 @@ class PackageBuilder:
         )
 
     def _apply(
-        self, resume: ResumeDraft, letter: LetterDraft, violations: list[Violation], ctx: _Context
-    ) -> tuple[ResumeDraft, LetterDraft, list[Violation], list[str]]:
-        """Нарушения после пересборки по таблице ON_VIOLATION: удалить, заменить тире, предупредить или упасть.
-
-        Убранные тема и финал письма заменяются нейтральными: тема из роли и компании, финал без
-        утверждений об опыте."""
-        role_type = ctx.req_map.role_type
+        self, resume: ResumeDraft | None, letter: LetterDraft | None, violations: list[Violation], ctx: _Context
+    ) -> tuple[ResumeDraft | None, LetterDraft | None, list[Violation], list[str]]:
+        """Нарушения после пересборки по таблице ON_VIOLATION: удалить, заменить тире, предупредить или упасть."""
         failed = [x for x in violations if ON_VIOLATION[x.code] == "fail"]
         if failed:
             fail = sorted({f"{x.code} ({x.path})" for x in failed})
@@ -756,7 +783,16 @@ class PackageBuilder:
                 warnings.append(f"⚠️ проверь: длина письма {x.detail} слов")
             elif x.code == "title" and _is_letter_path(x.path):
                 warnings.append(f"⚠️ проверь: {x.detail}")
+        if resume is not None:
+            resume = self._clean_resume(resume, set(gone), titles, ctx.req_map.role_type, warnings)
+        if letter is not None:
+            letter = self._clean_letter(letter, set(gone), dashes, ctx)
+        return resume, letter, list(gone.values()), warnings
 
+    def _clean_resume(
+        self, resume: ResumeDraft, gone: set[str], titles: set[str], role_type: RoleType, warnings: list[str]
+    ) -> ResumeDraft:
+        """Резюме без убранных утверждений и мест работы, с каноническими должностями и без тире."""
         jobs = []
         for i, job in enumerate(resume.jobs):
             title = job.title
@@ -784,6 +820,11 @@ class PackageBuilder:
             lo, hi = bullet_limits(i)
             if not lo <= len(job.bullets) <= hi:
                 warnings.append(f"⚠️ проверь: у {job.employer} пунктов {len(job.bullets)}, нужно от {lo} до {hi}")
+        return resume
+
+    def _clean_letter(self, letter: LetterDraft, gone: set[str], dashes: set[str], ctx: _Context) -> LetterDraft:
+        """Письмо без убранных предложений и тире. Убранные тема и финал заменяются нейтральными: тема из
+        роли и компании, финал без утверждений об опыте."""
 
         def fix(path: str, text: str) -> str:
             return replace_dashes(text) if path in dashes else text
@@ -800,13 +841,12 @@ class PackageBuilder:
                 else fix("letter.subject", subject)
             )
         closing = FALLBACK_CLOSING[ctx.lang] if "letter.closing" in gone else fix("letter.closing", letter.closing)
-        letter = letter.model_copy(update={
+        return letter.model_copy(update={
             "subject": subject,
             "salutation": fix("letter.salutation", letter.salutation),
             "sentences": sentences,
             "closing": closing,
         })
-        return resume, letter, list(gone.values()), warnings
 
 
 @dataclass(frozen=True)

@@ -33,7 +33,7 @@ from .hirify import HirifyClient
 from .llm import canonical_model, make_client
 from .main import make_package_builder
 from .package_bot import render_summary
-from .package_store import write_files
+from .package_store import document_files, save_files
 from .pricing import usage_cost
 from .research import LinkedInResearch, skip_reason
 from .scoring import Scorer
@@ -176,7 +176,7 @@ async def cmd_package(
     v = package_eval.vacancy_from_detail(await read_detail(s, vacancy_id, file))
     built, usages = await builder.build(v)
     out = out or PACKAGES_OUT / v.slug
-    write_files(out, built, builder.fb, builder.contacts)
+    save_files(out, document_files(built, builder.fb, builder.contacts))
     costs = [usage_cost(u) for _, u in usages]
     print(f"Пакет {v.slug}: язык {built.lang}, тип {built.role_type}, страниц {package_eval.pdf_pages(built.pdf)}")
     print(render_summary(built) or "Проверка: замечаний нет")
