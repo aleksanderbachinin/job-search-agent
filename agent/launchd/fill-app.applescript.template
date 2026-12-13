@@ -1,4 +1,0 @@
--- «Заполнить отклики»: команда воркеру Chrome забрать очередь (fill_trigger = manual).
--- Сборка: см. agent/README.md, раздел «Локальная модель вместо Claude».
-do shell script "mkdir -p '__STATE_DIR__' && chmod 700 '__STATE_DIR__' && touch '__STATE_DIR__/fill_now'"
-display notification "Воркер начнёт в течение 30 секунд. Формы откроются в Chrome для откликов, итог придёт в бот." with title "Заполнить отклики"

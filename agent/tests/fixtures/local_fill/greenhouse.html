@@ -1,0 +1,58 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Greenhouse-like form</title>
+<style>.menu div{padding:4px}.hidden{display:none}</style></head>
+<body>
+<!-- Как на Greenhouse: скрытый список телефонных кодов intl-tel-input идёт в документе раньше выпадающих
+     списков формы и сам состоит из role=option. Варианты списков подгружаются не сразу. -->
+<ul class="hidden" id="iti"></ul>
+<form id="app" onsubmit="window.submitted = true; return false">
+  <label for="first_name">First Name*</label><input id="first_name" name="first_name" required>
+  <div class="phone-input__country">
+    <label id="country-label" for="country">Country<span aria-hidden="true">*</span></label>
+    <input id="country" role="combobox" aria-required="true" aria-labelledby="country-label" autocomplete="off">
+    <div class="menu" id="country-menu"></div>
+  </div>
+  <div class="field-wrapper">
+    <label id="loc-label" for="candidate-location">Location (City)<span aria-hidden="true">*</span></label>
+    <input id="candidate-location" role="combobox" aria-required="true" aria-labelledby="loc-label" autocomplete="off">
+    <div class="menu" id="loc-menu"></div>
+  </div>
+  <div class="field-wrapper">
+    <label for="q1">Skip the cover letter. Instead, send us:<span aria-hidden="true">*</span></label>
+    <textarea id="q1" aria-required="true" aria-describedby="q1-description q1-error"></textarea>
+    <div id="q1-description"><p>1. One example of a prototype or working artifact you built using AI tools.</p>
+      <p>2. Two to three sentences on the workflow it automated.</p></div>
+    <div id="q1-error"></div>
+  </div>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+  const iti = document.getElementById('iti');
+  for (let i = 0; i < 60; i++) {
+    const li = document.createElement('li'); li.setAttribute('role', 'option'); li.textContent = 'Country ' + i + ' +' + i;
+    iti.appendChild(li);
+  }
+  window.picked = {};
+  // Как react-select на Greenhouse: меню открывается щелчком по полю, без него набор ничего не показывает.
+  function menu(input, box, delay, make) {
+    input.addEventListener('click', () => { input.dataset.open = '1'; });
+    input.addEventListener('input', () => {
+      box.innerHTML = '';
+      const typed = input.value;
+      setTimeout(() => {
+        if (input.value !== typed || !typed || !input.dataset.open) return;
+        for (const text of make(typed)) {
+          const d = document.createElement('div'); d.setAttribute('role', 'option'); d.textContent = text;
+          d.addEventListener('click', () => { input.value = text; window.picked[input.id] = text; box.innerHTML = ''; });
+          box.appendChild(d);
+        }
+      }, delay);
+    });
+  }
+  const countries = ['Armenia +374', 'Russia +7', 'Germany +49'];
+  menu(document.getElementById('country'), document.getElementById('country-menu'), 600,
+       t => countries.filter(c => c.toLowerCase().startsWith(t.toLowerCase())));
+  menu(document.getElementById('candidate-location'), document.getElementById('loc-menu'), 1800,
+       t => t.includes(',') ? [] : [t + ' Mills, Missouri, United States', t + ', ' + t + ' Province, Armenia']);
+</script>
+</body></html>

@@ -108,6 +108,13 @@ CREATE TABLE IF NOT EXISTS chrome_jobs (
     attempts   INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS chrome_jobs_status ON chrome_jobs(status);
+
+-- Мелкое состояние сервиса значением JSON: команда /fill, последний опрос Mac.
+CREATE TABLE IF NOT EXISTS kv (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 # Колонки, которых нет в базах, созданных раньше: CREATE TABLE IF NOT EXISTS их не добавит.
@@ -124,6 +131,8 @@ CHROME_TAKEN = ("claimed", "building", "filling")
 CHROME_ACTIVE = ("requested", *CHROME_TAKEN)
 # Столько раз Mac может взять запрос и бросить его, потом запрос неудачный.
 CHROME_MAX_ATTEMPTS = 5
+# Команда /fill действует, пока очередь не опустеет, но не дольше: Mac мог так и не открыться.
+CHROME_FILL_SEC = 12 * 3600
 # Столько раз одну сборку начинают заново после перезапуска: дальше, похоже, она его и вызывает.
 PACKAGE_MAX_STARTS = 4
 
@@ -526,6 +535,80 @@ class Database:
             (status, note, now_iso(), job_id),
         )
         await self.conn.commit()
+
+    async def chrome_queue(self) -> list[dict[str, Any]]:
+        """Запросы в работе и в очереди, старые первыми, с названием вакансии. building_package: резюме
+        или письмо ещё собирается на сервере, Mac запрос пока не возьмёт."""
+        marks = ", ".join("?" * len(CHROME_ACTIVE))
+        async with self.conn.execute(
+            "SELECT j.id, j.slug, j.status, j.created_at, j.updated_at, COALESCE(v.title, j.slug) AS title,"
+            " v.company, EXISTS (SELECT 1 FROM packages p WHERE p.slug = j.slug AND p.status = 'building')"
+            " AS building_package"
+            f" FROM chrome_jobs j LEFT JOIN vacancies v ON v.slug = j.slug WHERE j.status IN ({marks}) ORDER BY j.id",
+            CHROME_ACTIVE,
+        ) as cur:
+            return [dict(row) for row in await cur.fetchall()]
+
+    async def chrome_finished(self, since: str) -> list[dict[str, Any]]:
+        """Запросы, завершённые после метки since: filled и failed, новые первыми."""
+        async with self.conn.execute(
+            "SELECT j.id, j.slug, j.status, j.updated_at, COALESCE(v.title, j.slug) AS title, v.company"
+            " FROM chrome_jobs j LEFT JOIN vacancies v ON v.slug = j.slug"
+            " WHERE j.status IN ('filled', 'failed') AND j.updated_at >= ? ORDER BY j.updated_at DESC, j.id DESC",
+            (since,),
+        ) as cur:
+            return [dict(row) for row in await cur.fetchall()]
+
+    async def kv_get(self, key: str) -> Any | None:
+        async with self.conn.execute("SELECT value FROM kv WHERE key = ?", (key,)) as cur:
+            row = await cur.fetchone()
+        return json.loads(row["value"]) if row else None
+
+    async def kv_set(self, key: str, value: Any) -> None:
+        await self.conn.execute(
+            "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (key, json.dumps(value, ensure_ascii=False), now_iso()),
+        )
+        await self.conn.commit()
+
+    async def kv_delete(self, key: str) -> None:
+        await self.conn.execute("DELETE FROM kv WHERE key = ?", (key,))
+        await self.conn.commit()
+
+    async def chrome_fill_start(self, seconds: int = CHROME_FILL_SEC) -> None:
+        """Команда /fill: Mac с ручным запуском разбирает очередь, пока она не опустеет. Повторная команда
+        продлевает срок, начало остаётся прежним: сводка считает всё с первой команды."""
+        now = datetime.now(UTC)
+        until = (now + timedelta(seconds=seconds)).isoformat(timespec="seconds")
+        started = (await self.chrome_fill() or {}).get("started") or now.isoformat(timespec="seconds")
+        await self.kv_set("chrome_fill", {"started": started, "until": until})
+
+    async def chrome_fill(self) -> dict[str, Any] | None:
+        """Действующая команда /fill ({started, until}) или None."""
+        fill = await self.kv_get("chrome_fill")
+        return fill if fill and fill["until"] > now_iso() else None
+
+    async def chrome_fill_stop(self) -> None:
+        await self.kv_delete("chrome_fill")
+
+    async def chrome_fill_finish(self) -> dict[str, Any] | None:
+        """Гасит команду /fill, если в очереди не осталось запросов, одним запросом: нажатие кнопки между
+        проверкой и удалением не потеряется. Возвращает погашенную действующую команду или None."""
+        row = await self._write_returning(
+            "DELETE FROM kv WHERE key = 'chrome_fill'"
+            " AND NOT EXISTS (SELECT 1 FROM chrome_jobs WHERE status = 'requested') RETURNING value",
+            (),
+        )
+        fill = json.loads(row["value"]) if row else None
+        return fill if fill and fill["until"] > now_iso() else None
+
+    async def chrome_worker_seen(self, trigger: str, engine: str) -> None:
+        """Mac вышел на связь: когда, как запускает заполнение (auto, manual) и чем заполняет (claude, local)."""
+        await self.kv_set("chrome_worker", {"seen": now_iso(), "trigger": trigger, "engine": engine})
+
+    async def chrome_worker(self) -> dict[str, Any] | None:
+        return await self.kv_get("chrome_worker")
 
     async def create_package(self, slug: str, base_version: int | None = None, kind: str = "full") -> int:
         """Новая версия (следующий номер по вакансии, общий для резюме и письма) со статусом building."""

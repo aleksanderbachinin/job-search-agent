@@ -130,6 +130,21 @@ def test_consents_and_attestations():
     assert lf.known_decision(field(attest, kind="checkbox", required=True), PROFILE).action == "owner"
 
 
+def test_letter_field_that_asks_for_something_else_is_a_question():
+    assert lf.known_decision(field("Skip the cover letter. Instead, send us:", kind="textarea"), PROFILE) is None
+    assert lf.known_decision(field("Cover letter", kind="textarea"), PROFILE).action == "letter"
+
+
+def test_best_option_prefers_exact_city_then_prefix():
+    opts = ["Yerevan Mills, Missouri, United States", "Yerevan, Yerevan Province, Armenia"]
+    assert lf.best_option(opts, "Yerevan, Armenia") == 1
+    assert lf.best_option(["Armenia +374", "Russia +7"], "Russia") == 1
+    assert lf.best_option(["Moscow, Idaho", "Moscow, Moscow City, Russia"], "Moscow, Russia") == 1
+    assert lf.best_option(["Berlin, Germany"], "Yerevan") is None
+    # Город есть, но в другой стране: лучше оставить поле владельцу, чем выбрать не тот.
+    assert lf.best_option(["Moscow, Idaho, United States"], "Moscow, Russia") is None
+
+
 def test_only_resume_words_make_a_resume_field():
     assert lf.known_decision(field("Portfolio Attach Portfolio", kind="file"), PROFILE).action == "skip"
     assert lf.known_decision(field("Resume * Attach Resume", kind="file", required=True), PROFILE).action == "resume"
@@ -280,12 +295,14 @@ class FakeLLM:
             fields = json.loads(re.search(r"<fields>(.*?)</fields>", prompt, re.S).group(1))
             out = []
             for f in fields:
-                action, value = self.plan.get(f["label"], ("skip", ""))
+                action, value = next((v for k, v in self.plan.items() if f["label"].startswith(k)), ("skip", ""))
                 out.append({"id": f["id"], "action": action, "value": value})
             return {"fields": out}
         if task == "answers":
             qs = json.loads(re.search(r"<questions>(.*?)</questions>", prompt, re.S).group(1))
-            return {"answers": [{"id": q["id"], "answer": self.answers.get(q["question"], "")} for q in qs]}
+            self.questions = qs
+            return {"answers": [{"id": q["id"], "answer": next(
+                (v for k, v in self.answers.items() if q["question"].startswith(k)), "")} for q in qs]}
         raise AssertionError(task)
 
 
@@ -368,3 +385,24 @@ async def test_login_page_is_blocked_and_nothing_is_typed(page, tmp_path):
     )
     assert res["outcome"] == "blocked"
     assert await page.locator("#u").input_value() == ""
+
+
+async def test_greenhouse_dropdowns_and_question_with_description(page, tmp_path):
+    """Smartcat 13.12: страна и город не выбрались (варианты подгружаются, а перед ними скрытый список
+    телефонных кодов), в поле «Skip the cover letter. Instead, send us» ушло письмо."""
+    pdf = package(tmp_path)
+    llm = FakeLLM(
+        plan={"Skip the cover letter": ("answer", "")},
+        answers={"Skip the cover letter": "At GPT Scrambler I built AI onboarding."},
+    )
+    res = await lf.fill_page(
+        page, (FIXTURES / "greenhouse.html").as_uri(), profile=PROFILE, pdf=pdf,
+        letter="Dear Acme team", vacancy={"title": "PM", "company": "Acme"}, llm=llm,
+    )
+    assert res["outcome"] == "filled" and await page.evaluate("window.submitted") is None
+    picked = await page.evaluate("window.picked")
+    assert picked == {"country": "Armenia +374", "candidate-location": "Yerevan, Yerevan Province, Armenia"}
+    assert await page.locator("#q1").input_value() == "At GPT Scrambler I built AI onboarding."
+    (q,) = llm.questions
+    assert "prototype or working artifact" in q["question"]  # описание вопроса дошло до модели
+    assert res["left_for_owner"] == []

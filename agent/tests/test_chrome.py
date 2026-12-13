@@ -188,10 +188,15 @@ def api(db):
     async def notify(v, job):
         sent.append((v.slug, job["status"], job["note"]))
 
+    infos = []
+
+    async def info(text):
+        infos.append(text)
+
     app = FastAPI()
-    app.include_router(chrome_router(db, TOKEN, notify))
+    app.include_router(chrome_router(db, TOKEN, notify, info))
     client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
-    client.sent = sent
+    client.sent, client.infos = sent, infos
     return client
 
 
@@ -524,15 +529,23 @@ class FakeWorker(cw.Worker):
         return self.result() if callable(self.result) else self.result
 
 
-def worker_http(reports, item, packages=()):
-    """Сервер: claim отдаёт item, статусы складываются в reports, packages — пакеты, которых нет на Mac."""
+def worker_http(reports, item, packages=(), fill=False, polls=None, claims=None):
+    """Сервер: claim отдаёт item, статусы складываются в reports, packages — пакеты, которых нет на Mac.
+    fill — была ли команда /fill (None: сервис старой версии, /chrome/worker не знает); polls и claims
+    собирают опросы воркера и его запросы claim."""
     packages = list(packages)
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == "Bearer t"
         body = json.loads(request.content)
         path = request.url.path
+        if path == "/chrome/worker":
+            if polls is not None:
+                polls.append(body)
+            return httpx.Response(404) if fill is None else httpx.Response(200, json={"fill": fill})
         if path == "/chrome/jobs/claim":
+            if claims is not None:
+                claims.append(body)
             assert body == {"packages": True}
             return httpx.Response(200, json=item)
         if path == "/chrome/packages/next":
@@ -1115,33 +1128,40 @@ async def test_local_engine_fills_without_claude_and_without_main_chrome(tmp_pat
     assert "Локальная модель" in (pkg / "APPLY.md").read_text()
 
 
-async def test_manual_trigger_keeps_queue_until_fill_is_requested(tmp_path, monkeypatch):
+async def test_manual_trigger_waits_for_fill_command_from_bot(tmp_path, monkeypatch):
+    checked = []
+
     async def ready(self):
+        checked.append(1)
         return True
 
     monkeypatch.setattr(cw.Worker, "local_ready", ready)
-    reports = []
-    w = local_worker(tmp_path, reports, trigger="manual", result=FILLED)
-    assert not await w.run_once() and reports == []  # очередь копится на сервере
+    reports, polls, claims = [], [], []
+    cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path / "apps",
+                          fill_engine="local", fill_trigger="manual")
+    w = FakeWorker(cfg, worker_http(reports, ITEM, fill=False, polls=polls, claims=claims), result=FILLED)
+    assert not await w.run_once()
+    # Mac сообщил, что он на связи и как заполняет; без команды очередь не тронута, oMLX не будили.
+    assert polls == [{"trigger": "manual", "engine": "local"}] and claims == [] and checked == [] and reports == []
 
-    cw.request_fill()
+    w.http = worker_http(reports, ITEM, fill=True, claims=claims)
     assert await w.run_once()
-    assert reports[-1]["status"] == "filled"
+    assert claims and reports[-1]["status"] == "filled"
 
 
-async def test_fill_request_expires_after_quiet_window(tmp_path, monkeypatch):
+async def test_old_server_without_fill_command_keeps_manual_queue_and_auto_works(tmp_path, monkeypatch):
     async def ready(self):
         return True
 
     monkeypatch.setattr(cw.Worker, "local_ready", ready)
-    flag = cw.request_fill()
-    old = time.time() - cw.FILL_WINDOW_SEC - 1
-    import os
-
-    os.utime(flag, (old, old))
-    reports = []
-    assert not await local_worker(tmp_path, reports, trigger="manual", result=FILLED).run_once()
-    assert reports == [] and not flag.exists()
+    reports, claims = [], []
+    manual = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path / "apps",
+                             fill_engine="local", fill_trigger="manual")
+    assert not await FakeWorker(manual, worker_http(reports, ITEM, fill=None, claims=claims), result=FILLED).run_once()
+    assert claims == []
+    auto = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path / "apps", fill_engine="local")
+    assert await FakeWorker(auto, worker_http(reports, ITEM, fill=None), result=FILLED).run_once()
+    assert reports[-1]["status"] == "filled"
 
 
 async def test_local_model_down_waits_without_spending_tries(tmp_path, monkeypatch):
@@ -1176,8 +1196,159 @@ def test_config_rejects_unknown_engine_and_trigger(tmp_path):
             cw.load_config(path)
 
 
-def test_cli_chrome_fill_requests_queue(tmp_path, capsys):
-    from jobagent import cli
+# ---------- команда /fill и очередь в боте ----------
 
-    cli.main(["chrome-fill"])
-    assert cw.fill_flag().exists() and "бот" in capsys.readouterr().out
+
+OTHER = "2000001-growth-pm"
+
+
+async def second_vacancy(db, title="Growth PM"):
+    from test_service import CARD
+
+    from test_service import assessment
+
+    card = dict(CARD, slug=OTHER, vacancy_id=2000001, title=title)
+    await db.upsert_card(card, [{"id": 1, "name": "PM remote"}], source="webhook", status="shown")
+    await db.update(OTHER, assessment=assessment().model_dump(), detail=detail(contact=contact(FORM)))
+    return await db.get(OTHER)
+
+
+async def test_worker_poll_records_mac_and_answers_fill(db, api):
+    r = await api.post("/chrome/worker", headers=AUTH, json={"trigger": "manual", "engine": "local"})
+    assert r.json() == {"fill": False}
+    mac = await db.chrome_worker()
+    assert (mac["trigger"], mac["engine"]) == ("manual", "local") and mac["seen"]
+    await db.chrome_fill_start()
+    assert (await api.post("/chrome/worker", headers=AUTH, json={})).json() == {"fill": True}
+    assert (await api.post("/chrome/worker", json={})).status_code == 401
+
+
+async def test_fill_command_ends_with_summary_when_queue_is_empty(db, api):
+    await shown(db, detail=detail(contact=contact(FORM)))
+    await second_vacancy(db)
+    first, _ = await db.chrome_request(SLUG, FORM)
+    second, _ = await db.chrome_request(OTHER, FORM)
+    await db.chrome_fill_start()
+    for job_id, status in ((first, "filled"), (second, "failed")):
+        assert (await api.post("/chrome/jobs/claim", headers=AUTH)).json()["job"]["id"] == job_id
+        await api.post(f"/chrome/jobs/{job_id}/status", headers=AUTH, json={"status": status})
+    assert api.infos == []
+    assert (await api.post("/chrome/jobs/claim", headers=AUTH)).json() == {"job": None}
+    assert await db.chrome_fill() is None
+    (summary,) = api.infos
+    assert "разобрана" in summary and "заполнено 1" in summary and "не получилось 1" in summary
+    await api.post("/chrome/jobs/claim", headers=AUTH)
+    assert len(api.infos) == 1  # сводка одна
+
+
+async def test_fill_command_waits_for_resume_build_and_expires(db, api):
+    await shown(db, detail=detail(contact=contact(FORM)))
+    await db.chrome_request(SLUG, FORM)
+    await db.create_package(SLUG)  # резюме ещё собирается: запрос в очереди, но взять его нельзя
+    await db.chrome_fill_start()
+    assert (await api.post("/chrome/jobs/claim", headers=AUTH)).json() == {"job": None}
+    assert await db.chrome_fill() is not None and api.infos == []
+    await db.chrome_fill_start(seconds=-1)
+    assert await db.chrome_fill() is None
+
+
+async def test_queue_shows_jobs_results_and_mac_state(db, ch):
+    await ch.send("/queue")
+    (msg,) = ch.sent(SendMessage)
+    assert "Очередь пуста" in msg.text and "Mac ещё не выходил на связь" in msg.text
+
+    await shown(db, detail=detail(contact=contact(FORM)))
+    await second_vacancy(db, title="Growth <PM>")
+    done, _ = await db.chrome_request(SLUG, FORM)
+    await db.chrome_claim()
+    await db.chrome_update(done, "filled", "Заполнено: имя")
+    await db.chrome_request(OTHER, FORM)
+    await db.chrome_worker_seen("manual", "local")
+    ch.session.calls.clear()
+    await ch.send("/queue")
+    (msg,) = ch.sent(SendMessage)
+    assert "Growth &lt;PM&gt;" in msg.text and "ждёт команды" in msg.text
+    assert "Product Manager (EdTech)" in msg.text and "заполнена" in msg.text
+    assert "Mac на связи" in msg.text and "Gemma" in msg.text
+    assert [d for _, d in buttons(msg.reply_markup)] == ["cq:go"]
+
+
+async def test_fill_command_starts_queue_and_can_be_stopped(db, ch):
+    await ch.send("/fill")
+    assert "Очередь пуста" in ch.sent(SendMessage)[0].text and await db.chrome_fill() is None
+
+    await shown(db, detail=detail(contact=contact(FORM)))
+    await db.chrome_request(SLUG, FORM)
+    ch.session.calls.clear()
+    await ch.send("/fill")
+    (msg,) = ch.sent(SendMessage)
+    assert "1 отклик" in msg.text and "Mac ещё не выходил на связь" in msg.text
+    assert await db.chrome_fill() is not None
+    assert [d for _, d in buttons(msg.reply_markup)] == ["cq:stop"]
+    assert ("chrome_fill", None) in [e[:2] for e in await events(db)]
+
+    await ch.press("cq:stop")
+    assert await db.chrome_fill() is None and "Остановил" in ch.answer.text
+    ch.session.calls.clear()
+    await ch.press("cq:go")
+    assert await db.chrome_fill() is not None and "Заполняю" in ch.answer.text
+
+
+async def test_press_tells_to_use_fill_when_mac_waits_for_command(db, ch):
+    await shown(db, detail=detail(contact=contact(FORM)))
+    await db.chrome_worker_seen("manual", "local")
+    await ch.press(f"cr:{VID}")
+    assert "/fill" in ch.answer.text
+    await db.chrome_fill_start()
+    await second_vacancy(db)
+    ch.session.calls.clear()
+    await ch.press("cr:2000001")
+    assert "вместе с остальными" in ch.answer.text
+
+
+async def test_help_lists_queue_commands(db, ch):
+    await ch.send("/help")
+    text = ch.sent(SendMessage)[0].text
+    assert "/queue" in text and "/fill" in text
+
+
+async def test_mac_poll_returns_job_dropped_mid_fill_and_fill_takes_it(db, api, ch):
+    """Mac перезагрузили посреди формы, команда уже погасла: запрос не висит «заполняется» вечно."""
+    await shown(db, detail=detail(contact=contact(FORM)))
+    job_id, _ = await db.chrome_request(SLUG, FORM)
+    await db.chrome_claim()
+    await db.chrome_update(job_id, "filling")
+    await ch.send("/fill")  # запрос взят, но /fill его не отвергает
+    assert await db.chrome_fill() is not None
+    await db.chrome_fill_stop()
+    # Mac опрашивает сервер только между запросами: всё, что ещё взято, он бросил.
+    await api.post("/chrome/worker", headers=AUTH, json={"trigger": "manual", "engine": "local"})
+    assert (await db.chrome_job(job_id))["status"] == "requested"
+
+
+async def test_second_fill_keeps_start_for_summary(db):
+    await db.chrome_fill_start()
+    first = await db.chrome_fill()
+    await asyncio.sleep(1.1)
+    await db.chrome_fill_start()
+    assert (await db.chrome_fill())["started"] == first["started"]
+
+
+async def test_fill_started_while_mac_busy_is_not_offline(db, ch):
+    await shown(db, detail=detail(contact=contact(FORM)))
+    await second_vacancy(db)
+    job_id, _ = await db.chrome_request(SLUG, FORM)
+    await db.chrome_request(OTHER, FORM)
+    await db.chrome_claim()
+    await db.chrome_update(job_id, "filling")
+    await db.kv_set("chrome_worker", {"seen": "2026-01-01T00:00:00+00:00", "trigger": "manual", "engine": "local"})
+    await ch.send("/fill")
+    text = ch.sent(SendMessage)[0].text
+    assert "не на связи" not in text and "заполняет" in text
+
+
+async def test_stop_says_auto_mac_keeps_taking_jobs(db, ch):
+    await db.chrome_worker_seen("auto", "claude")
+    await db.chrome_fill_start()
+    await ch.press("cq:stop")
+    assert "сразу после нажатия" in ch.answer.text

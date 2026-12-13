@@ -273,7 +273,7 @@ def create_app(settings: Settings) -> FastAPI:
     version = read_version()
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     if chrome:
-        app.include_router(chrome_router(db, settings.chrome_worker_token, notifier.chrome_result))
+        app.include_router(chrome_router(db, settings.chrome_worker_token, notifier.chrome_result, notifier.info))
     app.include_router(
         webhook_router(db, settings.hirify_webhook_secret, settings.webhook_tolerance_sec, pipeline.wake.set)
     )

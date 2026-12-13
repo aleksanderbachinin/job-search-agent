@@ -64,9 +64,6 @@ CONFIG_FILE = AGENT_DIR / "chrome_worker.json"
 STATE_DIR = AGENT_DIR / "data" / "chrome_worker"  # неотправленные итоги и замок «воркер уже запущен»
 POLL_SEC = 30
 FILL_TIMEOUT_SEC = 20 * 60
-# Ручной запуск (fill_trigger = manual): после «Заполнить отклики» воркер разбирает очередь, пока в ней
-# что-то появляется. Через 30 минут без новых запросов команда гаснет, новые нажатия снова копятся.
-FILL_WINDOW_SEC = 30 * 60
 LOCAL_RETRY_SEC = 5 * 60  # локальная модель не отвечает: столько ждём до следующей попытки
 OMLX_RETRY_SEC = 10 * 60  # как часто пробуем сами запустить сервер oMLX
 # Сколько ждать ответа Claude после того, как Mac спал посреди запроса: соединение чаще всего уже мертво.
@@ -145,7 +142,7 @@ class WorkerConfig:
     # claude: форму заполняет `claude -p --chrome` (Sonnet по подписке). local: Playwright в отдельном
     # Chrome и локальная модель на Mac (oMLX), токены Claude не тратятся; настройки в local.
     fill_engine: str = "claude"
-    # auto: запрос берётся, как только Mac готов. manual: очередь ждёт `cli chrome-fill`.
+    # auto: запрос берётся, как только Mac готов. manual: очередь ждёт команды /fill в боте.
     fill_trigger: str = "auto"
     local: dict[str, Any] = field(default_factory=dict)
     poll_sec: float = POLL_SEC
@@ -772,18 +769,16 @@ class Worker:
             return await self.local_ready()
         return chrome_running()
 
-    def fill_requested(self) -> bool:
-        """Для ручного запуска: команда «Заполнить отклики» была за последние FILL_WINDOW_SEC."""
-        if self.cfg.fill_trigger != "manual":
-            return True
-        flag = fill_flag()
-        if not flag.exists():
-            return False
-        if time.time() - flag.stat().st_mtime > FILL_WINDOW_SEC:
-            flag.unlink(missing_ok=True)
-            log.info("Команда «Заполнить отклики» погасла: новых запросов не было %s мин", FILL_WINDOW_SEC // 60)
-            return False
-        return True
+    async def fill_wanted(self) -> bool:
+        """Сообщает серверу, что Mac на связи и как заполняет. При ручном запуске True, только если в боте
+        дали команду /fill: до неё очередь копится, а локальная модель не загружается."""
+        try:
+            data = await self.post("/chrome/worker", {"trigger": self.cfg.fill_trigger, "engine": self.cfg.fill_engine})
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code != 404:  # 404: сервис старой версии, команды /fill не знает
+                raise
+            data = {}
+        return self.cfg.fill_trigger != "manual" or bool(data.get("fill"))
 
     async def process(self, item: dict[str, Any]) -> None:
         from .local_fill import LocalLLMUnavailable
@@ -860,13 +855,11 @@ class Worker:
             return False
         await self.flush_outbox()  # до claim: сервер вернул бы в очередь уже сделанный запрос
         await self.fetch_packages()
-        if time.time() < self.paused_until or not self.fill_requested() or not await self.can_fill():
+        if not await self.fill_wanted() or time.time() < self.paused_until or not await self.can_fill():
             return False
         item = await self.claim()
         if item is None:
             return False
-        if self.cfg.fill_trigger == "manual":
-            fill_flag().touch()  # очередь ещё разбирается: окно команды продлевается
         await self.process(item)
         return True
 
@@ -886,18 +879,6 @@ class Worker:
         await self.http.aclose()
         if self.tunnel:
             self.tunnel.close()
-
-
-def fill_flag() -> Path:
-    return STATE_DIR / "fill_now"
-
-
-def request_fill() -> Path:
-    """Команда «Заполнить отклики» для воркера с fill_trigger = manual: он заберёт очередь за ~30 с."""
-    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-    flag = fill_flag()
-    flag.touch()
-    return flag
 
 
 @contextmanager

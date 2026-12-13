@@ -69,6 +69,7 @@ class Field:
     value: str = ""
     frame: int = 0
     group: str = ""  # вопрос, к которому относится галочка из группы (несколько галочек с одним name)
+    hint: str = ""  # пояснение к полю со страницы (aria-describedby): что именно просят
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,7 @@ _CEFR_EN = _re(r"(?:english|английск\w*)\W{0,3}([abc][12])")
 _AUTOFILL = _re(r"autofill|auto-fill|автозаполн|parse your")
 _SKIP_LINKS = _re(r"website|portfolio|github|gitlab|personal site|сайт|портфолио|twitter|behance|dribbble")
 _LETTER = _re(r"cover\s*letter|сопроводит|motivation letter|мотивационн|о себе|сообщени|message to")
+_NOT_LETTER = _re(r"\bskip\b|instead|вместо|не нужн|no need")  # «Skip the cover letter. Instead, send us: …»
 _RESUME = _re(r"resume|résumé|\bcv\b|резюме")
 _CONSENT = _re(r"agree|consent|privacy|personal data|processing|terms|согла|персональн|gdpr|обработк")
 _MARKETING = _re(
@@ -252,7 +254,7 @@ def known_decision(f: Field, profile: dict[str, Any]) -> Decision | None:
         return Decision("profile", "languages") if values.get("languages") else _owner("нет в профиле")
     if _SKIP_LINKS.search(label) and f.kind in TEXT_KINDS:
         return _owner("нет в профиле") if f.required else Decision("skip")
-    if _LETTER.search(label) and f.kind in {"textarea", "text"}:
+    if _LETTER.search(label) and not _NOT_LETTER.search(label) and f.kind in {"textarea", "text"}:
         return Decision("letter")
     return None
 
@@ -560,6 +562,7 @@ SHORTEN_SCHEMA = {"type": "object", "properties": {"text": {"type": "string"}}, 
 
 def plan_prompt(fields: list[Field], values: dict[str, str], vacancy: dict[str, Any]) -> str:
     items = [{"id": f.id, "kind": f.kind, "label": f.label, "required": f.required,
+              **({"hint": f.hint} if f.hint else {}),
               **({"options": list(f.options[:40])} if f.options else {})} for f in fields]
     profile = "\n".join(f"- {k}: {v}" for k, v in values.items())
     return f"""You prepare a job application form for a candidate. Decide what goes into each field below.
@@ -721,7 +724,9 @@ _COLLECT_JS = r"""
     const label = labelFor(el);
     const f = {id, kind, label, required: required || (label.length < 250 && /\*/.test(label)), options: [], name: el.name || el.id || '',
                autocomplete: el.getAttribute('autocomplete') || '', value: '', maxlength: null,
-               placeholder: el.getAttribute('placeholder') || '', group: ''};
+               placeholder: el.getAttribute('placeholder') || '', group: '',
+               hint: (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(i => i && !/error/i.test(i))
+                 .map(i => textOf(byId(i))).filter(Boolean).join(' ').slice(0, 600)};
     if (kind === 'checkbox' && el.name &&
         document.querySelectorAll('input[type=checkbox][name="' + CSS.escape(el.name) + '"]').length > 1)
       f.group = groupLabel(el);
@@ -811,7 +816,7 @@ async def _scan(page: Any) -> _Scan:
                 id=raw["id"], kind=raw["kind"], label=raw.get("label") or "", required=bool(raw.get("required")),
                 options=tuple(raw.get("options") or ()), maxlength=raw.get("maxlength"), name=raw.get("name") or "",
                 autocomplete=raw.get("autocomplete") or "", value=raw.get("value") or "", frame=i,
-                group=raw.get("group") or "",
+                group=raw.get("group") or "", hint=raw.get("hint") or "",
             ))
     # Подпись, общая для нескольких полей, взята из большого блока формы: подсказка в самом поле точнее.
     counts: dict[str, int] = {}
@@ -905,6 +910,43 @@ def owner_items(fields: list[Field], plan: dict[str, Decision]) -> list[str]:
     return out
 
 
+# Видимые варианты открытого выпадающего списка. Скрытые (список телефонных кодов Greenhouse из сотен
+# role=option стоит в документе раньше) не берём. Каждому видимому ставим data-lf-opt с номером.
+_OPTIONS_JS = r"""() => {
+  document.querySelectorAll('[data-lf-opt]').forEach(o => o.removeAttribute('data-lf-opt'));
+  const vis = o => { const r = o.getBoundingClientRect(), s = getComputedStyle(o);
+                     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  return [...document.querySelectorAll('[role=option], .select__option')].filter(vis).slice(0, 60)
+    .map((o, i) => { o.setAttribute('data-lf-opt', String(i)); return (o.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200); });
+}"""
+
+
+def best_option(options: list[str], value: str) -> int | None:
+    """Номер варианта для значения «Город, Страна» или «Страна»: сначала точное совпадение первой части,
+    потом начало, потом вхождение. Если у значения есть страна, вариант без неё не берётся."""
+    parts = [x.strip().casefold() for x in value.split(",") if x.strip()]
+    if not parts:
+        return None
+    want, rest = parts[0], parts[1:]
+    best, best_score = None, 0
+    for i, text in enumerate(options):
+        low = text.casefold()
+        if rest and not any(r in low for r in rest):
+            continue  # город тот, страна другая: Moscow, Idaho вместо Moscow, Russia
+        if low.split(",")[0].strip() == want:
+            score = 30
+        elif low.startswith(want):
+            score = 20
+        elif want in low:
+            score = 10
+        else:
+            continue
+        score += sum(1 for r in rest if r in low)
+        if score > best_score:
+            best, best_score = i, score
+    return best
+
+
 async def _fill_field(frame: Any, f: Field, value: str, pdf: Path) -> bool:
     loc = frame.locator(f'[data-lf="{f.id}"]').first
     if f.kind == "file":
@@ -924,14 +966,18 @@ async def _fill_field(frame: Any, f: Field, value: str, pdf: Path) -> bool:
         except Exception:  # noqa: BLE001
             await opt.check(force=True, timeout=3000)
     elif f.kind == "combobox":
-        await loc.fill(value, timeout=5000)
-        await frame.wait_for_timeout(1200)
-        options = frame.locator('[role="option"]')
-        want = value.split(",")[0].strip().casefold()
-        for i in range(min(await options.count(), 30)):
-            o = options.nth(i)
-            if want and want in ((await o.inner_text()) or "").casefold() and await o.is_visible():
-                await o.click(timeout=3000)
+        # Щелчок открывает меню (react-select на Greenhouse без него набор не показывает вариантов). Набираем
+        # первую часть («Yerevan» из «Yerevan, Armenia») и ждём вариантов: они подгружаются.
+        try:
+            await loc.click(timeout=3000)
+        except Exception:  # noqa: BLE001: поле под своей обёрткой
+            await loc.click(force=True, timeout=3000)
+        await loc.fill(value.split(",")[0].strip() or value, timeout=5000)
+        for _ in range(12):
+            await frame.wait_for_timeout(500)
+            k = best_option(await frame.evaluate(_OPTIONS_JS), value)
+            if k is not None:
+                await frame.locator(f'[data-lf-opt="{k}"]').first.click(timeout=3000)
                 return True
         await loc.fill("", timeout=3000)
         return False
@@ -943,8 +989,8 @@ async def _fill_field(frame: Any, f: Field, value: str, pdf: Path) -> bool:
 async def _llm_answers(llm: LLM, fields: list[Field], sources: dict[str, str], values: dict[str, str],
                        vacancy: dict[str, Any]) -> tuple[dict[str, str], list[str], list[str]]:
     """Ответы на открытые вопросы после проверки: id → текст, убранные числа, предупреждения."""
-    questions = [{"id": f.id, "question": f.label, **({"max_chars": f.maxlength} if f.maxlength else {})}
-                 for f in fields]
+    questions = [{"id": f.id, "question": f"{f.label}\n{f.hint}" if f.hint else f.label,
+                  **({"max_chars": f.maxlength} if f.maxlength else {})} for f in fields]
     raw = await llm.json("answers", answers_prompt(questions, sources, values, vacancy), ANSWERS_SCHEMA,
                          max_tokens=300 * len(questions) + 200)
     every = "\n".join(sources.values())

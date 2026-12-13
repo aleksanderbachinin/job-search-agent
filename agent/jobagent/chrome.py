@@ -5,6 +5,10 @@
 chrome_worker.py) через API ниже забирает готовые резюме и письма в папку откликов, затем запросы, открывает
 Chrome и заполняет форму. Отправляет форму владелец сам.
 
+Mac с ручным запуском (fill_trigger = manual) берёт запросы только после команды /fill в боте: каждый опрос
+он спрашивает о ней сервер (POST /chrome/worker) и заодно сообщает, что он на связи и чем заполняет.
+Команда гаснет, когда очередь опустела, тогда в бот приходит сводка. /queue показывает очередь.
+
 API не выставлен наружу: Caddy пропускает только вебхук Hirify и /healthz, сервис слушает 127.0.0.1.
 Mac ходит к нему через SSH-туннель, вдобавок каждый запрос несёт токен CHROME_WORKER_TOKEN.
 
@@ -18,6 +22,8 @@ import hmac
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta, timezone
+from html import escape
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -26,7 +32,7 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 from .cards import vacancy_url
-from .db import Database, Vacancy
+from .db import CHROME_TAKEN, Database, Vacancy
 from .package_store import package_files
 
 log = logging.getLogger(__name__)
@@ -126,6 +132,11 @@ class StatusIn(BaseModel):
     counted: bool = True  # requeue: считать ли попытку
 
 
+class WorkerIn(BaseModel):
+    trigger: str = "auto"  # auto: заполняет сразу после нажатия; manual: по команде /fill
+    engine: str = "claude"  # claude: claude -p --chrome; local: локальная модель на Mac
+
+
 class DeliveredIn(BaseModel):
     slug: str
     version: int
@@ -133,9 +144,10 @@ class DeliveredIn(BaseModel):
 
 
 Notify = Callable[[Vacancy, dict[str, Any]], Awaitable[None]]
+Info = Callable[[str], Awaitable[None]]
 
 
-def chrome_router(db: Database, token: str, notify: Notify) -> APIRouter:
+def chrome_router(db: Database, token: str, notify: Notify, info: Info | None = None) -> APIRouter:
     router = APIRouter(prefix="/chrome")
 
     def check(authorization: str | None) -> None:
@@ -148,6 +160,35 @@ def chrome_router(db: Database, token: str, notify: Notify) -> APIRouter:
             await notify(v, job)
         except Exception:  # noqa: BLE001: сбой Telegram не должен терять статус
             log.exception("Не удалось написать в бот о запросе Chrome %s", job["id"])
+
+    async def recover() -> None:
+        """Mac работает по одному запросу и обращается сюда только между запросами: всё, что ещё взято, он
+        бросил (перезагрузка, сбой воркера). Возвращаем в очередь, исчерпавшие попытки — неудачные."""
+        for dead in await db.chrome_recover():
+            await db.chrome_update(dead["id"], "failed", ABANDONED)
+            await db.log_event("chrome_failed", dead["slug"], job=dead["id"])
+            if (v := await db.get(dead["slug"])) is not None:
+                await tell(v, {**dead, "note": ABANDONED})
+
+    @router.post("/worker")
+    async def worker(body: WorkerIn, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        """Опрос Mac: он на связи и вот как заполняет. Ответ: была ли команда /fill."""
+        check(authorization)
+        await db.chrome_worker_seen(body.trigger[:20], body.engine[:20])
+        await recover()
+        return {"fill": await db.chrome_fill() is not None}
+
+    async def fill_done() -> None:
+        """Команда /fill исполнена, если в очереди не осталось запросов: гасим её и пишем сводку."""
+        fill = await db.chrome_fill_finish()
+        if fill is None:
+            return
+        await db.log_event("chrome_fill_done")
+        if info is not None:
+            try:
+                await info(render_fill_done(await db.chrome_finished(fill["started"])))
+            except Exception:  # noqa: BLE001
+                log.exception("Не удалось написать в бот сводку очереди Chrome")
 
     @router.post("/packages/next")
     async def next_package(authorization: str | None = Header(default=None)) -> dict[str, Any]:
@@ -193,17 +234,14 @@ def chrome_router(db: Database, token: str, notify: Notify) -> APIRouter:
     @router.post("/jobs/claim")
     async def claim(body: ClaimIn | None = None, authorization: str | None = Header(default=None)) -> dict[str, Any]:
         check(authorization)
-        for dead in await db.chrome_recover():
-            await db.chrome_update(dead["id"], "failed", ABANDONED)
-            await db.log_event("chrome_failed", dead["slug"], job=dead["id"])
-            if (v := await db.get(dead["slug"])) is not None:
-                await tell(v, {**dead, "note": ABANDONED})
+        await recover()
         while job := await db.chrome_claim(packages=bool(body and body.packages)):
             v = await db.get(job["slug"])
             if v is not None:
                 await db.log_event("chrome_claimed", v.slug, job=job["id"])
                 return {"job": job, "vacancy": vacancy_payload(v)}
             await db.chrome_update(job["id"], "failed", "вакансии нет в базе")
+        await fill_done()
         return {"job": None}
 
     @router.post("/jobs/{job_id}/status")
@@ -247,3 +285,101 @@ def render_result(v: Vacancy, job: dict[str, Any]) -> str:
     if job["status"] == "requested":
         return f"⏳ Отклик ждёт в очереди: {head}\n{note}".rstrip()
     return f"🌐 Не получилось: {head}\n{note}".rstrip()
+
+
+# --- очередь и команда /fill в боте ---
+
+MSK = timezone(timedelta(hours=3))
+FRESH_SEC = 3 * 60  # Mac опрашивает сервер раз в 30 с; дольше молчит — спит или выключен
+
+
+def _at(iso: str) -> datetime:
+    return datetime.fromisoformat(iso).astimezone(MSK)
+
+
+def _clock(iso: str, now: datetime) -> str:
+    at = _at(iso)
+    return at.strftime("%H:%M") if at.date() == now.astimezone(MSK).date() else at.strftime("%d.%m %H:%M")
+
+
+def plural(n: int, one: str, few: str, many: str) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return few
+    return many
+
+
+def mac_online(worker: dict[str, Any] | None, now: datetime) -> bool:
+    return bool(worker) and (now - datetime.fromisoformat(worker["seen"])).total_seconds() <= FRESH_SEC
+
+
+def mac_line(worker: dict[str, Any] | None, queue: list[dict[str, Any]], now: datetime) -> str:
+    """Где Mac и как он заполняет."""
+    if not worker:
+        return "Mac ещё не выходил на связь: на нём не запущен воркер (cli chrome-worker)."
+    busy = next((j for j in queue if j["status"] in CHROME_TAKEN), None)
+    if mac_online(worker, now):
+        state = "Mac на связи"
+    elif busy:
+        state = f"Mac заполняет «{escape(busy['title'])}»"
+    else:
+        state = f"Mac не на связи с {_clock(worker['seen'], now)}: откройте крышку"
+    engine = "Gemma на Mac" if worker.get("engine") == "local" else "Claude в Chrome"
+    trigger = "по команде /fill" if worker.get("trigger") == "manual" else "сразу после нажатия 🌐"
+    return f"{state}. Заполняет {engine}, запуск {trigger}."
+
+
+def _job_state(job: dict[str, Any], waits_command: bool) -> str:
+    if job["status"] in CHROME_TAKEN:
+        return "заполняется сейчас"
+    if job["building_package"]:
+        return "собирается резюме или письмо"
+    return "ждёт команды /fill" if waits_command else "в очереди"
+
+
+def render_queue(
+    queue: list[dict[str, Any]], finished: list[dict[str, Any]], worker: dict[str, Any] | None,
+    fill: dict[str, Any] | None, now: datetime | None = None,
+) -> str:
+    """Ответ на /queue: что в работе и в очереди, итоги за сутки, Mac и команда /fill."""
+    now = now or datetime.now(UTC)
+    waits = fill is None and (worker or {}).get("trigger") == "manual"
+    lines = ["<b>Отклики через Chrome</b>"]
+    if not queue:
+        lines.append("Очередь пуста.")
+    for job in queue:
+        company = f" · {escape(job['company'])}" if job.get("company") else ""
+        lines.append(f"• {escape(job['title'])}{company}: {_job_state(job, waits)}")
+    if finished:
+        lines += ["", "За сутки:"]
+        for job in finished[:10]:
+            mark = "✅ заполнена" if job["status"] == "filled" else "❌ не получилось"
+            lines.append(f"{mark}: {escape(job['title'])} ({_clock(job['updated_at'], now)})")
+    lines += ["", mac_line(worker, queue, now)]
+    if fill:
+        lines.append(f"Команда /fill действует, пока очередь не опустеет, но не дольше {_clock(fill['until'], now)}.")
+    return "\n".join(lines)
+
+
+def render_fill_started(queue: list[dict[str, Any]], worker: dict[str, Any] | None, now: datetime | None = None) -> str:
+    now = now or datetime.now(UTC)
+    n = len(queue)
+    head = f"▶️ Заполняю очередь: {n} {plural(n, 'отклик', 'отклика', 'откликов')}."
+    busy = next((j for j in queue if j["status"] in CHROME_TAKEN), None)
+    if not worker:
+        mac = "Mac ещё не выходил на связь: начну, когда на нём заработает воркер."
+    elif mac_online(worker, now):
+        mac = "Mac на связи, начнёт в течение минуты."
+    elif busy:
+        mac = f"Mac заполняет «{escape(busy['title'])}», остальные возьмёт следом."
+    else:
+        mac = f"Mac не на связи с {_clock(worker['seen'], now)}: начнёт, когда вы откроете крышку."
+    return f"{head}\n{mac}\nИтог по каждой форме придёт ответом на карточку. Отправляете вы."
+
+
+def render_fill_done(finished: list[dict[str, Any]]) -> str:
+    filled = sum(1 for j in finished if j["status"] == "filled")
+    failed = len(finished) - filled
+    return (f"Очередь Chrome разобрана: заполнено {filled}, не получилось {failed}. "
+            "Проверьте вкладки и отправьте формы сами.")
