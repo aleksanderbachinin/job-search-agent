@@ -1,0 +1,30 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Product Manager at Acme</title></head>
+<body>
+<h1>Product Manager</h1>
+<form id="app" onsubmit="window.submitted = true; return false;">
+  <label for="fn">First Name *</label><input id="fn" name="first_name" required>
+  <label for="ln">Last Name *</label><input id="ln" name="last_name" required>
+  <label for="em">Email</label><input id="em" type="email" name="email" required>
+  <label for="ph">Phone</label><input id="ph" type="tel" name="phone">
+  <label for="li">LinkedIn Profile</label><input id="li" name="urls[LinkedIn]">
+  <div><span>Resume/CV *</span><input type="file" id="cv" name="resume" aria-hidden="true" tabindex="-1" style="display:none"><button type="button">Attach</button></div>
+  <label for="cl">Cover Letter</label><textarea id="cl" name="cover_letter"></textarea>
+  <label for="why">Why do you want to join Acme?</label><textarea id="why" name="q1" maxlength="400" required></textarea>
+  <label for="ai">Tell us about a product you built with AI.</label><textarea id="ai" name="q2"></textarea>
+  <label for="visa">Do you require visa sponsorship?</label>
+  <select id="visa" name="visa" required><option value="">Select...</option><option>Yes</option><option>No</option></select>
+  <label for="ctry">Country</label>
+  <select id="ctry" name="country"><option value="">Select...</option><option>Armenia</option><option>Germany</option><option>Russia</option></select>
+  <fieldset><legend>How did you hear about us?</legend>
+    <label><input type="radio" name="src" value="li"> LinkedIn</label>
+    <label><input type="radio" name="src" value="fr"> Friend</label>
+  </fieldset>
+  <label><input type="checkbox" id="gdpr" name="gdpr" required> I agree to the processing of my personal data (Privacy Policy)</label>
+  <label><input type="checkbox" id="news" name="news"> Send me news and job alerts</label>
+  <input type="hidden" name="token" value="x">
+  <input id="rs" required tabindex="-1" aria-hidden="true" style="opacity:0" placeholder="Select...">
+  <textarea id="g-recaptcha-response" name="g-recaptcha-response" style="width:250px;height:40px"></textarea>
+  <button type="submit" id="submit" onclick="window.submitted = true">Submit application</button>
+</form>
+</body></html>

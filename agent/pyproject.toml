@@ -17,6 +17,13 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+mac = [
+    "playwright>=1.66.0",
+]
+
+[tool.uv]
+# Playwright нужен только воркеру на Mac (локальное заполнение форм); на сервер не ставится: deploy.sh --no-group mac
+default-groups = ["dev", "mac"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -286,7 +286,14 @@ def main(argv: list[str] | None = None) -> None:
     cw = sub.add_parser("chrome-worker", help="на Mac: заполнять формы откликов в Chrome по кнопке в боте")
     cw.add_argument("--once", action="store_true", help="обработать один запрос из очереди и выйти")
     cw.add_argument("--config", type=Path, help="файл настроек (по умолчанию agent/chrome_worker.json)")
+    sub.add_parser("chrome-fill", help="на Mac: «Заполнить отклики» — воркер заберёт очередь (fill_trigger = manual)")
     args = p.parse_args(argv)
+    if args.cmd == "chrome-fill":
+        from . import chrome_worker
+
+        chrome_worker.request_fill()
+        print("Заполняю отклики из очереди: воркер начнёт в течение 30 секунд, итог придёт в бот.")
+        return
     if args.cmd == "chrome-worker":
         from . import chrome_worker
 

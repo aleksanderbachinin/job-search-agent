@@ -1,0 +1,370 @@
+"""Заполнение формы без Claude: Playwright + локальная модель.
+
+Чистые функции проверяются без браузера. Сквозные тесты открывают формы из tests/fixtures/local_fill
+в системном Chrome (без скачивания браузеров) с подставной моделью; без Chrome они пропускаются.
+"""
+
+import json
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+
+from jobagent import local_fill as lf
+
+FIXTURES = Path(__file__).parent / "fixtures" / "local_fill"
+PROFILE = {
+    "first_name": "Alexander",
+    "last_name": "Bachinin",
+    "full_name": "Alexander Bachinin",
+    "email": "a@example.com",
+    "phone": "+374 00 000000",
+    "linkedin": "https://www.linkedin.com/in/example/",
+    "city": "Yerevan",
+    "country": "Armenia",
+    "salary_expectation": "5,000 EUR gross per month",
+    "languages": "English C1, Russian native",
+}
+
+
+def field(label, kind="text", **kw):
+    return lf.Field(id=kw.pop("id", "f0_1"), kind=kind, label=label, **kw)
+
+
+# ---------- адрес формы на известных ATS ----------
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        ("https://jobs.ashbyhq.com/acme/1b2c3d4e-0000-4000-8000-000000000000",
+         "https://jobs.ashbyhq.com/acme/1b2c3d4e-0000-4000-8000-000000000000/application"),
+        ("https://jobs.ashbyhq.com/acme/1b2c3d4e-0000-4000-8000-000000000000/application",
+         "https://jobs.ashbyhq.com/acme/1b2c3d4e-0000-4000-8000-000000000000/application"),
+        ("https://jobs.lever.co/acme/1b2c3d4e-0000-4000-8000-000000000000",
+         "https://jobs.lever.co/acme/1b2c3d4e-0000-4000-8000-000000000000/apply"),
+        ("https://apply.workable.com/acme/j/ABC123DEF/", "https://apply.workable.com/acme/j/ABC123DEF/apply/"),
+        ("https://mayflower.recruitee.com/o/product-manager", "https://mayflower.recruitee.com/o/product-manager/c/new"),
+        ("https://job-boards.eu.greenhouse.io/acme/jobs/123", "https://job-boards.eu.greenhouse.io/acme/jobs/123"),
+        ("https://career.avito.com/publications/product/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b/",
+         "https://careers.avito.ru/publications/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b/response"),
+    ],
+)
+def test_known_ats_links_open_the_form_itself(url, expected):
+    assert lf.ats_form_url(url) == expected
+
+
+# ---------- поля без модели ----------
+
+
+@pytest.mark.parametrize(
+    "f, action, value",
+    [
+        (field("First Name *"), "profile", "first_name"),
+        (field("Фамилия"), "profile", "last_name"),
+        (field("Имя и фамилия"), "profile", "full_name"),
+        (field("Full name"), "profile", "full_name"),
+        (field("Ваше имя"), "profile", "full_name"),
+        (field("Email", kind="email"), "profile", "email"),
+        (field("Электронная почта"), "profile", "email"),
+        (field("Mobile", kind="tel"), "profile", "phone"),
+        (field("LinkedIn Profile"), "profile", "linkedin"),
+        (field("City"), "profile", "city"),
+        (field("Resume/CV *", kind="file"), "resume", ""),
+        (field("Cover Letter", kind="textarea"), "letter", ""),
+        (field("Сопроводительное письмо", kind="textarea"), "letter", ""),
+        (field("I agree to the processing of my personal data", kind="checkbox", required=True), "check", ""),
+        (field("Salary expectations"), "profile", "salary_expectation"),
+    ],
+)
+def test_obvious_fields_need_no_model(f, action, value):
+    d = lf.known_decision(f, PROFILE)
+    assert (d.action, d.value) == (action, value)
+
+
+@pytest.mark.parametrize(
+    "f",
+    [
+        field("Expected annual salary (USD)"),
+        field("Do you require visa sponsorship?", kind="select", options=("Yes", "No")),
+        field("Are you willing to relocate to Berlin?", kind="radio", options=("Yes", "No")),
+        field("Are you legally authorized to work in the EU?", kind="radio", options=("Yes", "No")),
+        field("How did you hear about us?", kind="radio", options=("LinkedIn", "Friend")),
+        field("Есть ли у вас родственники в компании?"),
+    ],
+)
+def test_owner_decisions_are_never_left_to_model(f):
+    assert lf.known_decision(f, PROFILE).action == "owner"
+
+
+def test_autofill_upload_is_skipped_so_it_does_not_overwrite_fields():
+    f = field("Autofill from resume Upload your resume here to autofill key application fields.", kind="file")
+    assert lf.known_decision(f, PROFILE).action == "skip"
+
+
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        (("Beginner", "Intermediate (B1-B2)", "Advanced (C1)", "Native (C2)"), ("option", "Advanced (C1)")),
+        (("Beginner", "Intermediate", "Fluent/Native"), ("owner", "")),
+    ],
+)
+def test_english_level_comes_from_profile_not_from_model(options, expected):
+    f = field("Please indicate your level of proficiency in English", kind="radio", options=options)
+    d = lf.known_decision(f, {**PROFILE, "languages": "English C1, Russian native"})
+    assert (d.action, d.value) == expected
+
+
+def test_honeypot_field_is_left_empty():
+    assert lf.known_decision(field("Leave this empty"), PROFILE).action == "skip"
+
+
+def test_consents_and_attestations():
+    data = "Соглашаюсь на обработку персональных данных на условиях политики конфиденциальности"
+    assert lf.known_decision(field(data, kind="checkbox"), PROFILE).action == "owner"  # видно в «осталось вам»
+    assert lf.known_decision(field(data, kind="checkbox", required=True), PROFILE).action == "check"
+    pool = "Соглашаюсь на включение моей кандидатуры в кадровый резерв"
+    assert lf.known_decision(field(pool, kind="checkbox"), PROFILE).action == "skip"
+    attest = "Подтверждаю, что данные в резюме соответствуют действительности"
+    assert lf.known_decision(field(attest, kind="checkbox", required=True), PROFILE).action == "owner"
+
+
+def test_only_resume_words_make_a_resume_field():
+    assert lf.known_decision(field("Portfolio Attach Portfolio", kind="file"), PROFILE).action == "skip"
+    assert lf.known_decision(field("Resume * Attach Resume", kind="file", required=True), PROFILE).action == "resume"
+    assert lf.known_decision(field("Attach", kind="file", name="resume"), PROFILE).action == "resume"
+
+
+def test_checkbox_group_is_one_item_for_owner():
+    fields = [field(x, kind="checkbox", id=str(i), required=True, group="Which products have you owned?")
+              for i, x in enumerate(["Marketplace", "E-commerce", "None of the above"])]
+    assert lf.owner_items(fields, {f.id: lf.Decision("owner", reason="галочка: решаете вы") for f in fields}) == [
+        "Which products have you owned?: выберите сами"]
+
+
+def test_single_file_field_is_the_resume():
+    fields = [field("Choose a file or drop it here", kind="file", id="a"), field("Email", kind="email", id="b")]
+    plan = lf.plan_without_model(fields, PROFILE)
+    assert plan["a"].action == "resume"
+    two = fields + [field("Portfolio (PDF)", kind="file", id="c")]
+    assert lf.plan_without_model(two, PROFILE)["a"].action == "skip"
+
+
+def test_optional_unknown_checkbox_is_skipped_required_goes_to_owner():
+    assert lf.known_decision(field("Send me job alerts", kind="checkbox"), PROFILE).action == "skip"
+    assert lf.known_decision(field("I am over 18", kind="checkbox", required=True), PROFILE).action == "owner"
+
+
+def test_open_question_goes_to_model():
+    assert lf.known_decision(field("Why do you want to join Acme?", kind="textarea"), PROFILE) is None
+
+
+def test_model_plan_is_checked_by_code():
+    fields = [
+        field("Country", kind="select", id="a", options=("Armenia", "Germany")),
+        field("Notice period", id="b"),
+        field("English level", kind="select", id="c", options=("B2", "C1")),
+        field("Portfolio", id="d"),
+        field("Why us?", kind="textarea", id="e"),
+        field("Anything else?", kind="select", id="g", options=("A", "B")),
+        field("Years of product experience", kind="select", id="h", options=("3-5", "5-10", "10+")),
+        field("Preferred work format", kind="radio", id="i", options=("Office", "Remote")),
+    ]
+    raw = {"fields": [
+        {"id": "a", "action": "option", "value": "Armenia"},
+        {"id": "b", "action": "profile", "value": "notice_period"},  # нет в профиле
+        {"id": "c", "action": "option", "value": "Native"},  # нет среди вариантов
+        {"id": "d", "action": "skip", "value": ""},
+        {"id": "e", "action": "answer", "value": ""},
+        {"id": "g", "action": "answer", "value": ""},  # ответ текстом в список не впишешь
+        {"id": "zzz", "action": "profile", "value": "email"},  # чужой id
+        {"id": "h", "action": "option", "value": "10+"},  # в профиле нет стажа: модель не приписывает факт
+        {"id": "i", "action": "option", "value": "Remote"},
+    ]}
+    plan = lf.validate_plan(fields, raw, PROFILE)
+    assert plan["a"] == lf.Decision("option", "Armenia")
+    assert plan["b"].action == plan["c"].action == plan["g"].action == "owner"
+    assert plan["d"].action == "skip" and plan["e"].action == "answer"
+    assert "zzz" not in plan
+    assert plan["h"].action == "owner"
+
+
+def test_model_option_needs_support_in_profile_text():
+    f = field("Work format", kind="radio", id="i", options=("Office", "Remote"))
+    plan = lf.validate_plan([f], {"fields": [{"id": "i", "action": "option", "value": "Remote"}]},
+                            {**PROFILE, "work_format": "Remote, open to relocation"})
+    assert plan["i"] == lf.Decision("option", "Remote")
+
+
+# ---------- тексты для формы ----------
+
+
+def test_letter_for_form_drops_subject_line():
+    assert lf.form_letter("Subject: PM at Acme\n\nDear team,\n\nText.") == "Dear team,\n\nText."
+    assert lf.form_letter("Тема: PM в Acme\n\nЗдравствуйте!") == "Здравствуйте!"
+
+
+def test_answer_cleanup_removes_dashes_and_fits_limit():
+    text = "I built onboarding — it lifted activation. Second sentence here. Third one is long enough."
+    out = lf.clean_answer(text, max_chars=60)
+    assert "—" not in out and len(out) <= 60 and out.endswith(".")
+
+
+def test_numbers_must_come_from_sources():
+    sources = "Activation grew to 81% and conversion to 75%. Team of 12."
+    assert lf.unsupported_numbers("Activation reached 81% with a team of 12.", sources) == []
+    assert lf.unsupported_numbers("Revenue grew 3x to $2M, activation 81%.", sources) == ["3x", "2M"]
+
+
+def test_sentences_with_invented_numbers_are_dropped():
+    sources = "Activation grew to 81%."
+    out, dropped = lf.drop_unsupported("Activation grew to 81%. Revenue tripled to $2M. I led it.", sources)
+    assert out == "Activation grew to 81%. I led it." and dropped == ["2M"]
+
+
+# ---------- куда нажимать, чтобы открыть форму ----------
+
+
+def test_apply_target_prefers_ats_link_and_skips_job_boards_and_social_apply():
+    cands = [
+        {"id": "0", "tag": "a", "text": "Apply with LinkedIn", "href": "https://www.linkedin.com/jobs/view/1"},
+        {"id": "1", "tag": "button", "text": "Apply now", "href": ""},
+        {"id": "2", "tag": "a", "text": "Откликнуться", "href": "https://jobs.ashbyhq.com/acme/x"},
+    ]
+    assert lf.pick_apply_target(cands)["id"] == "2"
+    assert lf.pick_apply_target(cands[:2])["id"] == "1"
+    assert lf.pick_apply_target(cands[:1]) is None
+    assert lf.pick_apply_target([{"id": "3", "tag": "a", "text": "Apply", "href": "https://hh.ru/vacancy/1"}]) is None
+    # Ссылка на домене ATS без «Apply» (список вакансий Comeet) формой не считается.
+    comeet = [
+        {"id": "0", "tag": "a", "text": "Navigate to the job list", "href": "https://www.comeet.com/jobs/musegroup/FA.001"},
+        {"id": "1", "tag": "button", "text": "APPLY FOR THIS JOB", "href": ""},
+    ]
+    assert lf.pick_apply_target(comeet)["id"] == "1"
+    exit_ = [{"id": "0", "tag": "button", "text": "Exit application", "href": ""}]
+    assert lf.pick_apply_target(exit_) is None
+
+
+def test_greenhouse_embed_by_gh_jid():
+    html = '<script src="https://boards.greenhouse.io/embed/job_board/js?for=smartcatplatforminc"></script>'
+    assert lf.greenhouse_embed_url("https://www.smartcat.com/career/?gh_jid=6285895004", html) == (
+        "https://job-boards.greenhouse.io/embed/job_app?for=smartcatplatforminc&token=6285895004")
+    assert lf.greenhouse_embed_url("https://www.smartcat.com/career/", html) is None
+
+
+def test_submit_like_elements_are_never_clicked():
+    assert lf.is_submit_like({"tag": "button", "type": "submit", "text": "Next"})
+    assert lf.is_submit_like({"tag": "button", "type": "button", "text": "Submit application"})
+    assert lf.is_submit_like({"tag": "input", "type": "submit", "text": ""})
+    assert lf.is_submit_like({"tag": "button", "type": "button", "text": "Отправить отклик"})
+    assert not lf.is_submit_like({"tag": "div", "type": "", "text": "Armenia", "role": "option"})
+    assert not lf.is_submit_like({"tag": "button", "type": "button", "text": "Apply now"}, opening=True)
+    # Кнопка «Apply» с type=submit до заполнения: формы ещё нет, нажатие её только открывает (Tribe).
+    assert not lf.is_submit_like({"tag": "button", "type": "submit", "text": "Apply"}, opening=True)
+    assert lf.is_submit_like({"tag": "button", "type": "submit", "text": "Submit application"}, opening=True)
+
+
+# ---------- сквозные: настоящий Chrome, подставная модель ----------
+
+
+class FakeLLM:
+    """Отвечает по меткам полей и вопросам из промпта, запоминает вызовы."""
+
+    def __init__(self, plan=None, answers=None):
+        self.plan, self.answers, self.calls = plan or {}, answers or {}, []
+
+    async def json(self, task, prompt, schema, max_tokens=1500):
+        self.calls.append(task)
+        if task == "plan":
+            fields = json.loads(re.search(r"<fields>(.*?)</fields>", prompt, re.S).group(1))
+            out = []
+            for f in fields:
+                action, value = self.plan.get(f["label"], ("skip", ""))
+                out.append({"id": f["id"], "action": action, "value": value})
+            return {"fields": out}
+        if task == "answers":
+            qs = json.loads(re.search(r"<questions>(.*?)</questions>", prompt, re.S).group(1))
+            return {"answers": [{"id": q["id"], "answer": self.answers.get(q["question"], "")} for q in qs]}
+        raise AssertionError(task)
+
+
+@pytest.fixture
+async def page():
+    if not shutil.which("google-chrome") and not Path("/Applications/Google Chrome.app").exists():
+        pytest.skip("нет Google Chrome")
+    from playwright.async_api import async_playwright
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(channel="chrome", headless=True)
+        yield await browser.new_page()
+        await browser.close()
+
+
+def package(tmp_path):
+    (tmp_path / "resume.md").write_text("Built AI onboarding at GPT Scrambler: activation 81%.", encoding="utf-8")
+    (tmp_path / "experience_map.md").write_text("- AI products: [GPTS-1]", encoding="utf-8")
+    pdf = tmp_path / "Bachinin_Alexander_Acme_PM.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+    return pdf
+
+
+async def test_fills_form_leaves_decisions_to_owner_and_never_submits(page, tmp_path):
+    pdf = package(tmp_path)
+    llm = FakeLLM(
+        plan={
+            "Why do you want to join Acme?": ("answer", ""),
+            "Tell us about a product you built with AI.": ("answer", ""),
+            "Country": ("option", "Armenia"),
+        },
+        answers={
+            "Why do you want to join Acme?": "Acme builds habits — I grew activation to 81%. Revenue grew 5x.",
+            "Tell us about a product you built with AI.": "At GPT Scrambler I built AI onboarding.",
+        },
+    )
+    res = await lf.fill_page(
+        page, (FIXTURES / "form.html").as_uri(), profile=PROFILE, pdf=pdf,
+        letter="Subject: PM\n\nDear Acme team,\n\nI want to help.", vacancy={"title": "PM", "company": "Acme"}, llm=llm,
+    )
+    assert res["outcome"] == "filled"
+    assert await page.evaluate("window.submitted") is None
+    val = lambda sel: page.locator(sel).input_value()  # noqa: E731
+    assert await val("#fn") == "Alexander" and await val("#ln") == "Bachinin"
+    assert await val("#em") == "a@example.com" and await val("#li") == PROFILE["linkedin"]
+    assert await val("#cl") == "Dear Acme team,\n\nI want to help."
+    why = await val("#why")
+    assert "—" not in why and "81%" in why and "5x" not in why and len(why) <= 400
+    assert await page.locator("#ctry").input_value() == "Armenia"
+    assert await page.locator("#visa").input_value() == ""
+    assert await page.locator("#gdpr").is_checked() and not await page.locator("#news").is_checked()
+    assert await page.evaluate("document.getElementById('cv').files[0].name") == pdf.name
+    assert not await page.locator("input[name=src]:checked").count()
+    left = " ".join(res["left_for_owner"])
+    assert "visa" in left.lower() and "hear about" in left.lower()
+    assert {a["question"] for a in res["answers"]} == {
+        "Why do you want to join Acme?", "Tell us about a product you built with AI."}
+    assert "5x" in res["note"]  # убранное число видно владельцу
+    assert "капча" in res["note"] and not any("Select" in x or "captcha" in x for x in res["left_for_owner"])
+    assert llm.calls == ["plan", "answers"]
+
+
+async def test_opens_form_by_button_once_and_ignores_social_apply(page, tmp_path):
+    pdf = package(tmp_path)
+    res = await lf.fill_page(
+        page, (FIXTURES / "apply_button.html").as_uri(), profile=PROFILE, pdf=pdf,
+        letter="Dear team", vacancy={"title": "PM", "company": "Acme"}, llm=FakeLLM(),
+    )
+    assert res["outcome"] == "filled"
+    assert await page.evaluate("window.opened") == 1 and await page.evaluate("window.submitted") is None
+    assert await page.locator("#name").input_value() == "Alexander Bachinin"
+    assert "linkedin.com" not in page.url
+
+
+async def test_login_page_is_blocked_and_nothing_is_typed(page, tmp_path):
+    pdf = package(tmp_path)
+    res = await lf.fill_page(
+        page, (FIXTURES / "login.html").as_uri(), profile=PROFILE, pdf=pdf,
+        letter="x", vacancy={"title": "PM"}, llm=FakeLLM(),
+    )
+    assert res["outcome"] == "blocked"
+    assert await page.locator("#u").input_value() == ""

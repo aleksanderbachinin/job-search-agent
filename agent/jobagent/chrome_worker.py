@@ -64,6 +64,11 @@ CONFIG_FILE = AGENT_DIR / "chrome_worker.json"
 STATE_DIR = AGENT_DIR / "data" / "chrome_worker"  # неотправленные итоги и замок «воркер уже запущен»
 POLL_SEC = 30
 FILL_TIMEOUT_SEC = 20 * 60
+# Ручной запуск (fill_trigger = manual): после «Заполнить отклики» воркер разбирает очередь, пока в ней
+# что-то появляется. Через 30 минут без новых запросов команда гаснет, новые нажатия снова копятся.
+FILL_WINDOW_SEC = 30 * 60
+LOCAL_RETRY_SEC = 5 * 60  # локальная модель не отвечает: столько ждём до следующей попытки
+OMLX_RETRY_SEC = 10 * 60  # как часто пробуем сами запустить сервер oMLX
 # Сколько ждать ответа Claude после того, как Mac спал посреди запроса: соединение чаще всего уже мертво.
 BUILD_AFTER_SLEEP_SEC = 120
 FILL_AFTER_SLEEP_SEC = 180
@@ -137,6 +142,12 @@ class WorkerConfig:
     gen_model: str = "claude-opus-5-5"
     check_model: str = "claude-haiku-5-5"
     fill_model: str = "claude-sonnet-5-5"
+    # claude: форму заполняет `claude -p --chrome` (Sonnet по подписке). local: Playwright в отдельном
+    # Chrome и локальная модель на Mac (oMLX), токены Claude не тратятся; настройки в local.
+    fill_engine: str = "claude"
+    # auto: запрос берётся, как только Mac готов. manual: очередь ждёт `cli chrome-fill`.
+    fill_trigger: str = "auto"
+    local: dict[str, Any] = field(default_factory=dict)
     poll_sec: float = POLL_SEC
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -157,6 +168,10 @@ def load_config(path: Path = CONFIG_FILE) -> WorkerConfig:
             raise SystemExit(f"В {path.name} не заполнено profile.{key}")
     if not raw.get("token"):
         raise SystemExit(f"В {path.name} нет token: тот же, что CHROME_WORKER_TOKEN на сервере")
+    if raw.get("fill_engine", "claude") not in ("claude", "local"):
+        raise SystemExit(f"В {path.name} fill_engine: claude или local")
+    if raw.get("fill_trigger", "auto") not in ("auto", "manual"):
+        raise SystemExit(f"В {path.name} fill_trigger: auto или manual")
     known = {f for f in WorkerConfig.__dataclass_fields__ if f not in ("extra",)}
     kwargs = {k: v for k, v in raw.items() if k in known}
     for key in ("applications_dir", "knowledge_dir"):
@@ -362,9 +377,11 @@ FAILED_PREFIX = {
 
 def failure_note(e: Exception) -> str:
     """Причина сбоя для бота: код пакета или наш текст ошибки, без текстов модели."""
+    from .local_fill import LocalFillError
+
     if isinstance(e, PackageError):
         return f"Резюме или письмо не собралось: {e.code}"
-    if isinstance(e, ClaudeCodeError):
+    if isinstance(e, (ClaudeCodeError, LocalFillError)):
         return str(e)[:500]
     return f"Сбой на Mac: {type(e).__name__}, подробности в журнале Mac"
 
@@ -585,6 +602,7 @@ class Worker:
         self.paused_until = 0.0  # настенные часы: лимит сбрасывается и пока Mac спит
         self.warned = False  # о лимите или входе уже написали, до следующей удачи молчим
         self.unsaved: dict[tuple[str, int], int] = {}  # пакеты, которые не сохранились: сколько раз
+        self.omlx_tried = 0.0  # когда последний раз пробовали запустить сервер oMLX
 
     async def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if self.tunnel:
@@ -695,6 +713,13 @@ class Worker:
         return find_package(self.cfg, job["slug"])
 
     async def fill(self, job: dict[str, Any], vacancy: dict[str, Any], folder: Path, pdf: Path, letter: str) -> dict:
+        if self.cfg.fill_engine == "local":
+            from . import local_fill
+
+            return await local_fill.fill_in_chrome(
+                local_fill.LocalSettings.from_config(self.cfg.local), job["url"],
+                profile=form_profile(self.cfg.profile), pdf=pdf, letter=letter, vacancy=vacancy,
+            )
         job = {**job, "url": form_url(job["url"])}
         prompt = fill_prompt(job, vacancy, form_profile(self.cfg.profile), pdf, letter, experience_file(self.cfg))
         proc = await asyncio.create_subprocess_exec(
@@ -720,7 +745,49 @@ class Worker:
             raise ClaudeCodeError("агент в Chrome не вернул итог, подробности в журнале Mac")
         return result
 
+    async def local_ready(self) -> bool:
+        """Сервер локальной модели отвечает. Если нет, раз в 10 минут пробуем запустить oMLX сами."""
+        from . import local_fill
+
+        llm = local_fill.LocalSettings.from_config(self.cfg.local).llm()
+        try:
+            if await llm.ready():
+                return True
+            if time.time() - self.omlx_tried < OMLX_RETRY_SEC:
+                return False
+            self.omlx_tried = time.time()
+            log.info("Локальная модель не отвечает, запускаю oMLX")
+            if not await asyncio.to_thread(local_fill.start_omlx):
+                return False
+            for _ in range(12):
+                await asyncio.sleep(5)
+                if await llm.ready():
+                    return True
+            return False
+        finally:
+            await llm.aclose()
+
+    async def can_fill(self) -> bool:
+        if self.cfg.fill_engine == "local":
+            return await self.local_ready()
+        return chrome_running()
+
+    def fill_requested(self) -> bool:
+        """Для ручного запуска: команда «Заполнить отклики» была за последние FILL_WINDOW_SEC."""
+        if self.cfg.fill_trigger != "manual":
+            return True
+        flag = fill_flag()
+        if not flag.exists():
+            return False
+        if time.time() - flag.stat().st_mtime > FILL_WINDOW_SEC:
+            flag.unlink(missing_ok=True)
+            log.info("Команда «Заполнить отклики» погасла: новых запросов не было %s мин", FILL_WINDOW_SEC // 60)
+            return False
+        return True
+
     async def process(self, item: dict[str, Any]) -> None:
+        from .local_fill import LocalLLMUnavailable
+
         job, vacancy = item["job"], item["vacancy"]
         log.info("Запрос %s: %s", job["id"], vacancy.get("title"))
         suspended = suspended_sec()
@@ -737,12 +804,20 @@ class Worker:
                 folder, letter = package.folder, package.letter.read_text(encoding="utf-8")
                 await self.report(job["id"], "filling", f"Пакет: {folder.name}")
                 result = await self.fill(job, vacancy, folder, package.pdf, letter)
+            who = "Локальная модель в Chrome для откликов" if self.cfg.fill_engine == "local" else "Агент в Chrome"
             write_apply_md(
                 folder, job["url"], vacancy,
-                f"Агент в Chrome {date.today().isoformat()}: заполняет, отправляет владелец.\n\n{render_note(result, folder)}",
+                f"{who} {date.today().isoformat()}: заполняет, отправляет владелец.\n\n{render_note(result, folder)}",
                 result.get("answers"),
             )
             note = short_note(result)
+        except LocalLLMUnavailable as e:
+            log.warning("Запрос %s ждёт локальную модель: %s", job["id"], e)
+            self.paused_until = time.time() + LOCAL_RETRY_SEC
+            text = None if self.warned else f"Локальная модель не отвечает ({e}): запустите oMLX, запрос подождёт"
+            self.warned = True
+            await self.report(job["id"], "requeue", text, counted=False)
+            return
         except ClaudeCodeLimitError as e:
             log.warning("Запрос %s ждёт: %s", job["id"], e)
             await self.report(job["id"], "requeue", self.pause(e), counted=False)
@@ -785,11 +860,13 @@ class Worker:
             return False
         await self.flush_outbox()  # до claim: сервер вернул бы в очередь уже сделанный запрос
         await self.fetch_packages()
-        if time.time() < self.paused_until or not chrome_running():
+        if time.time() < self.paused_until or not self.fill_requested() or not await self.can_fill():
             return False
         item = await self.claim()
         if item is None:
             return False
+        if self.cfg.fill_trigger == "manual":
+            fill_flag().touch()  # очередь ещё разбирается: окно команды продлевается
         await self.process(item)
         return True
 
@@ -809,6 +886,18 @@ class Worker:
         await self.http.aclose()
         if self.tunnel:
             self.tunnel.close()
+
+
+def fill_flag() -> Path:
+    return STATE_DIR / "fill_now"
+
+
+def request_fill() -> Path:
+    """Команда «Заполнить отклики» для воркера с fill_trigger = manual: он заберёт очередь за ~30 с."""
+    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    flag = fill_flag()
+    flag.touch()
+    return flag
 
 
 @contextmanager

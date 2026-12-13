@@ -1074,3 +1074,110 @@ def test_avito_form_opens_frame_address_directly():
     assert cw.form_url(f"https://career.avito.com/publications/upravlenie-produktom/{uid}/") == expected
     assert cw.form_url(f"https://career.avito.com/publications/{uid}?utm=x") == expected
     assert cw.form_url(FORM) == FORM
+
+
+# ---------- воркер: локальная модель вместо claude -p --chrome ----------
+
+
+def local_worker(tmp_path, reports, item=ITEM, trigger="auto", **kw):
+    cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path / "apps",
+                          fill_engine="local", fill_trigger=trigger)
+    return FakeWorker(cfg, worker_http(reports, item), **kw)
+
+
+async def test_local_engine_fills_without_claude_and_without_main_chrome(tmp_path, mac, monkeypatch):
+    from jobagent import local_fill
+
+    mac.chrome = False  # основной Chrome закрыт: у локального движка свой Chrome
+    monkeypatch.setattr(cw.shutil, "which", lambda name: pytest.fail("claude не запускается"))
+    calls = {}
+
+    async def fake_fill(settings, url, *, profile, pdf, letter, vacancy):
+        calls.update(url=url, pdf=pdf, letter=letter, model=settings.model, profile=profile)
+        return dict(FILLED, note="Заполнено локальной моделью")
+
+    async def ready(self):
+        return True
+
+    monkeypatch.setattr(local_fill, "fill_in_chrome", fake_fill)
+    monkeypatch.setattr(cw.Worker, "local_ready", ready)
+    reports = []
+    cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path / "apps", fill_engine="local",
+                          local={"model": "gemma-test"})
+    w = cw.Worker(cfg, http=worker_http(reports, ITEM))
+    pkg = tmp_path / "apps" / "pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "letter.md").write_text("Dear team")
+    monkeypatch.setattr(cw, "find_package", lambda cfg, slug: cw.Package(pkg, pkg / "cv.pdf", pkg / "letter.md"))
+    assert await w.run_once()
+    assert reports[-1]["status"] == "filled"
+    assert calls["url"] == FORM and calls["model"] == "gemma-test" and calls["letter"] == "Dear team"
+    assert "Локальная модель" in (pkg / "APPLY.md").read_text()
+
+
+async def test_manual_trigger_keeps_queue_until_fill_is_requested(tmp_path, monkeypatch):
+    async def ready(self):
+        return True
+
+    monkeypatch.setattr(cw.Worker, "local_ready", ready)
+    reports = []
+    w = local_worker(tmp_path, reports, trigger="manual", result=FILLED)
+    assert not await w.run_once() and reports == []  # очередь копится на сервере
+
+    cw.request_fill()
+    assert await w.run_once()
+    assert reports[-1]["status"] == "filled"
+
+
+async def test_fill_request_expires_after_quiet_window(tmp_path, monkeypatch):
+    async def ready(self):
+        return True
+
+    monkeypatch.setattr(cw.Worker, "local_ready", ready)
+    flag = cw.request_fill()
+    old = time.time() - cw.FILL_WINDOW_SEC - 1
+    import os
+
+    os.utime(flag, (old, old))
+    reports = []
+    assert not await local_worker(tmp_path, reports, trigger="manual", result=FILLED).run_once()
+    assert reports == [] and not flag.exists()
+
+
+async def test_local_model_down_waits_without_spending_tries(tmp_path, monkeypatch):
+    from jobagent import local_fill
+
+    async def ready(self):
+        return True
+
+    monkeypatch.setattr(cw.Worker, "local_ready", ready)
+    reports = []
+    w = local_worker(tmp_path, reports, result=local_fill.LocalLLMUnavailable("локальная модель не отвечает"))
+    assert await w.run_once()
+    assert reports[-1]["status"] == "requeue" and reports[-1].get("counted") is False
+    assert "oMLX" in reports[-1]["note"] and w.paused_until > time.time()
+
+
+async def test_local_engine_not_ready_takes_no_jobs(tmp_path, monkeypatch):
+    async def not_ready(self):
+        return False
+
+    monkeypatch.setattr(cw.Worker, "local_ready", not_ready)
+    reports = []
+    assert not await local_worker(tmp_path, reports, result=FILLED).run_once()
+    assert reports == []
+
+
+def test_config_rejects_unknown_engine_and_trigger(tmp_path):
+    path = tmp_path / "w.json"
+    for bad in ({"fill_engine": "gpt"}, {"fill_trigger": "sometimes"}):
+        path.write_text(json.dumps({"token": "t", "profile": PROFILE, **bad}))
+        with pytest.raises(SystemExit):
+            cw.load_config(path)
+
+
+def test_cli_chrome_fill_requests_queue(tmp_path, capsys):
+    from jobagent import cli
+
+    cli.main(["chrome-fill"])
+    assert cw.fill_flag().exists() and "бот" in capsys.readouterr().out

@@ -52,7 +52,7 @@ rsync -az --delete \
 echo "3/5 Зависимости и перезапуск"
 SINCE=$(ssh "$HOST" "date '+%Y-%m-%d %H:%M:%S'")
 ssh "$HOST" "chown -R jobagent:jobagent $APP && cd $APP/agent \
-  && sudo -u jobagent env HOME=/opt/jobagent UV_PYTHON_PREFERENCE=only-system uv sync --frozen --no-dev -q \
+  && sudo -u jobagent env HOME=/opt/jobagent UV_PYTHON_PREFERENCE=only-system uv sync --frozen --no-dev --no-group mac -q \
   && systemctl restart jobagent" || fail "uv sync или перезапуск не прошли."
 
 echo "4/5 /healthz отдаёт $SHA"

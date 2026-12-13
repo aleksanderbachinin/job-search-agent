@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Job</title></head>
+<body>
+<h1>Senior Product Manager</h1>
+<p>About the role...</p>
+<a href="https://www.linkedin.com/jobs/view/1">Apply with LinkedIn</a>
+<button type="button" id="open" onclick="window.opened = (window.opened || 0) + 1; document.getElementById('f').style.display = 'block'">Apply now</button>
+<form id="f" style="display:none" onsubmit="window.submitted = true; return false;">
+  <label for="name">Full name</label><input id="name" name="name" required>
+  <label for="mail">E-mail</label><input id="mail" name="mail" required>
+  <button type="submit" onclick="window.submitted = true">Apply</button>
+</form>
+</body></html>
