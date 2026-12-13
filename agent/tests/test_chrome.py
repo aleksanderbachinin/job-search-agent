@@ -1352,3 +1352,33 @@ async def test_stop_says_auto_mac_keeps_taking_jobs(db, ch):
     await db.chrome_fill_start()
     await ch.press("cq:stop")
     assert "сразу после нажатия" in ch.answer.text
+
+
+async def test_bot_publishes_command_menu_with_queue_commands():
+    """13.12: /queue и /fill не было видно в меню Telegram: список команд бот не публиковал."""
+    from aiogram import Bot
+    from aiogram.methods import SetMyCommands
+    from jobagent.bot import publish_commands
+    from test_bot import FakeSession
+
+    session = FakeSession()
+    bot = Bot("123456:" + "A" * 35, session=session)
+    await publish_commands(bot, chrome=True)
+    (call,) = session.of(SetMyCommands)
+    assert [c.command for c in call.commands] == ["queue", "fill", "stats", "help"]
+    session.calls.clear()
+    await publish_commands(bot, chrome=False)
+    assert [c.command for c in session.of(SetMyCommands)[0].commands] == ["stats", "help"]
+
+
+async def test_command_menu_failure_does_not_stop_service(caplog):
+    from aiogram import Bot
+    from jobagent.bot import publish_commands
+    from test_bot import FakeSession
+
+    class Down(FakeSession):
+        async def make_request(self, bot, method, timeout=None):
+            raise RuntimeError("telegram down")
+
+    await publish_commands(Bot("123456:" + "A" * 35, session=Down()), chrome=True)
+    assert "меню команд" in caplog.text

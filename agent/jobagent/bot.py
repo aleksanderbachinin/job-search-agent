@@ -9,7 +9,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyParameters
+from aiogram.types import BotCommand, CallbackQuery, InlineKeyboardMarkup, Message, ReplyParameters
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from .cards import DETAILS_HEADER, SKIP_REASONS, STAGES, contact_url, render_full, render_stats, vacancy_url
@@ -54,6 +54,25 @@ def in_hirify(v: Vacancy) -> bool:
 
 def make_bot(token: str) -> Bot:
     return Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+
+
+async def publish_commands(bot: Bot, chrome: bool) -> None:
+    """Меню команд Telegram (кнопка «/» у поля ввода). Без него команды видны только в /help.
+    Сбой Telegram сервис не останавливает: меню останется прежним до следующего запуска."""
+    commands = [
+        BotCommand(command="stats", description="Воронка за 7 дней и за всё время"),
+        BotCommand(command="help", description="Что умеет бот"),
+    ]
+    if chrome:
+        commands[:0] = [
+            BotCommand(command="queue", description="Очередь откликов через Chrome"),
+            BotCommand(command="fill", description="Заполнить всю очередь откликов на Mac"),
+        ]
+    try:
+        await bot.set_my_commands(commands)
+    except Exception as e:  # noqa: BLE001
+        why = e.message if isinstance(e, TelegramAPIError) else ""  # ответ Telegram, без токена и адреса
+        log.warning("Не удалось обновить меню команд в Telegram: %s %s", type(e).__name__, why)
 
 
 # --- клавиатуры ---

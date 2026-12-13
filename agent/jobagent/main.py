@@ -19,7 +19,7 @@ from aiogram import Bot
 from fastapi import FastAPI
 
 from .audit import audit_forever
-from .bot import Notifier, make_bot, make_dispatcher
+from .bot import Notifier, make_bot, make_dispatcher, publish_commands
 from .claude_code import ClaudeCodeClient, ClaudeCodeError
 from .config import AGENT_DIR, Settings
 from .db import Database
@@ -225,6 +225,7 @@ def create_app(settings: Settings) -> FastAPI:
                 name="reconcile",
             ),
             asyncio.create_task(dp.start_polling(bot, handle_signals=False), name="bot"),
+            asyncio.create_task(publish_commands(bot, chrome), name="bot_commands"),
             asyncio.create_task(watchdog_forever(db, notifier), name="watchdog"),
             asyncio.create_task(keep_warm_forever(scorer, db), name="keep_warm"),
             asyncio.create_task(audit_forever(db, bot, settings.telegram_owner_id), name="audit"),
