@@ -1,4 +1,4 @@
-"""backup_pull.sh: копия бэкапа на Mac. ssh, pmset и osascript подменены, сеть не нужна."""
+"""backup_pull.sh: копия бэкапа на Mac. ssh и pmset подменены, osascript тоже (проверка, что уведомлений нет), сеть не нужна."""
 
 import os
 import sqlite3
@@ -71,7 +71,7 @@ exit "$CODE"''')
         return path.read_text().splitlines() if path.exists() else []
 
     def files(self) -> list[str]:
-        return sorted(p.name for p in self.dest.iterdir() if not p.name.startswith(".alerted"))
+        return sorted(p.name for p in self.dest.iterdir() if not p.name.startswith("."))
 
 
 @pytest.fixture
@@ -161,21 +161,15 @@ def test_stale_server_backup_is_failure(mac, tmp_path):
     assert "на сервере" in done.stderr
 
 
-def test_notifies_once_a_day_when_copies_are_old(mac):
+def test_never_notifies_failure_goes_to_log_only(mac):
+    """Александру уведомления о бэкапе не нужны: причина сбоя только в логе."""
     mac.copy(due() - 3 * DAY)
     mac.reply(b"", code=255)
     first, second = mac.run(), mac.run()
-    assert len(mac.lines("notify.log")) == 1
+    assert mac.lines("notify.log") == []
     for done in (first, second):
         assert done.returncode != 0
         assert len(done.stderr.splitlines()) == 1 and "Operation timed out" in done.stderr
-
-
-def test_one_missed_day_is_silent(mac):
-    mac.copy(time.time() - DAY)
-    mac.reply(b"", code=255)
-    assert mac.run().returncode != 0
-    assert mac.lines("notify.log") == []
 
 
 def test_keeps_30_newest_in_folder_with_spaces(mac, tmp_path):

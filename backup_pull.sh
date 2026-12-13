@@ -16,7 +16,6 @@ DEST="${BACKUP_DEST:-$(cd "$(dirname "$0")" && pwd)/agent/data/backups}"
 KEEP=30
 TRIES=4
 PAUSE="${RETRY_PAUSE:-20}"  # после открытия крышки сеть поднимается не сразу
-ALERT_DAYS=2
 DAY=86400
 
 # Проснулся ли Mac полностью. С закрытой крышкой он просыпается на несколько секунд без графики, и SSH
@@ -60,15 +59,11 @@ pull() {
   fi
 }
 
-fail() {
-  local last now age text
-  last=$(newest_copy); now=$(date +%s); age=$(( (now - last) / DAY ))
-  if [ "$last" = 0 ]; then text="копий на Mac нет"; else text="последняя копия от $(date -r "$last" '+%F %H:%M'), дней назад: $age"; fi
+fail() {  # только строка в логе: уведомлений нет, Александру они не нужны
+  local last text
+  last=$(newest_copy)
+  if [ "$last" = 0 ]; then text="копий на Mac нет"; else text="последняя копия от $(date -r "$last" '+%F %H:%M')"; fi
   echo "$(date '+%F %T') ✗ $REASON; $text" >&2
-  if [ "$age" -ge "$ALERT_DAYS" ] && [ "$(cat "$DEST/.alerted" 2>/dev/null)" != "$(date +%F)" ]; then
-    osascript -e "display notification \"Не скачивается на Mac: $text. Лог: ~/Library/Logs/jobagent-backup-pull.log\" with title \"Бэкап агента поиска работы\"" >/dev/null 2>&1 \
-      && date +%F > "$DEST/.alerted"
-  fi
   exit 1
 }
 
