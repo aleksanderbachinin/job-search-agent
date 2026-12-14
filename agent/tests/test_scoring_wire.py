@@ -133,7 +133,7 @@ async def test_assess_without_server_fallback_for_openrouter(knowledge):
 
 async def test_prefilter_request_uses_triage_model_criteria_and_long_cache(knowledge):
     captured = []
-    client = make_client(captured, {"reason": "гибрид в Москве", "condition": "office"}, TRIAGE_MODEL)
+    client = make_client(captured, {"reason": "Junior PM", "condition": "junior"}, TRIAGE_MODEL)
     scorer = Scorer(knowledge, TRIAGE_MODEL, SCORING_MODEL, client=client)
     result, usage = await scorer.prefilter(detail(), [{"id": 1, "name": "PM remote"}])
     assert result.relevant is False and usage.cache_write_tokens == 7
@@ -151,10 +151,10 @@ async def test_prefilter_request_uses_triage_model_criteria_and_long_cache(knowl
 
 @pytest.mark.parametrize(
     ("condition", "relevant"),
-    [("office", True), ("no_russia", True), ("junior", False), ("not_product", False)],
+    [("no_russia", True), ("junior", False), ("not_product", False)],
 )
-async def test_prefilter_uae_feed_ignores_format_conditions(knowledge, condition, relevant):
-    # В ленте ОАЭ офис и «только из ОАЭ» не отсев: кандидат переедет сам, решит Sonnet.
+async def test_prefilter_uae_feed_ignores_no_russia(knowledge, condition, relevant):
+    # В ленте ОАЭ «только из ОАЭ» не отсев: кандидат переедет сам, решит Sonnet.
     captured = []
     client = make_client(captured, {"reason": "офис в Дубае", "condition": condition}, TRIAGE_MODEL)
     scorer = Scorer(knowledge, TRIAGE_MODEL, SCORING_MODEL, client=client)

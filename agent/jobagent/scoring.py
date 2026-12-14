@@ -98,13 +98,11 @@ PREFILTER_INSTRUCTIONS = """Ты решаешь, отсеять ли вакан�
 
 Ответ из двух полей, по порядку.
 
-reason — одна фраза по-русски: что текст прямо говорит о формате работы, грейде и роли,
-с цитатой. Например: «гибрид в Москве, релокации нет» или «формат не указан, Senior PM».
+reason — одна фраза по-русски: что текст прямо говорит о гео, грейде и роли,
+с цитатой. Например: «удалёнка только из ЕС, переезд не предлагают» или «гео не указано, Senior PM».
 
 condition — код условия отсева, которое подтверждает факт из reason, или none.
-- office: текст прямо называет формат работы, все названные варианты — офис или гибрид,
-  и релокационную поддержку (визу, переезд, жильё) текст не предлагает. Удалёнка среди
-  вариантов — не office. Адрес офиса или «офисные условия» среди плюсов — не формат работы.
+Формат работы сам по себе не условие отсева: офис или гибрид кандидату подходят.
 - no_russia: текст прямо говорит, что из России не нанимают, и переезд не предлагает.
 - junior: все указанные грейды — trainee, intern или junior.
 - not_product: роль — разработчик, инженер, дизайнер, аналитик, продажи, поддержка, HR
@@ -133,8 +131,8 @@ SCORING_INSTRUCTIONS = """Ты оцениваешь вакансию для ка
 3. Условия: зарплата, гео, формат, релокация, тип занятости, язык работы. Цифра без валюты
    или периода — это вопрос, а не факт.
 4. Стоп-факторы из критериев. Каждый найденный запиши кодом в stop_factors:
-   office, junior, no_russia, ukrainian, low_salary, foreign_team, dev_required,
-   edtech_retail, uae_nationals (по порядку стоп-факторов 1–9 в критериях).
+   junior, no_russia, ukrainian, low_salary, foreign_team, dev_required,
+   edtech_retail, uae_nationals (по порядку стоп-факторов 1–8 в критериях).
    Код ставь, только если текст вакансии или linkedin_research прямо это подтверждает.
    Сомнение — не стоп-фактор, а вопрос в questions. Вакансию со стоп-фактором отсеет код,
    поэтому score за стоп-фактор дополнительно не снижай.
@@ -213,21 +211,20 @@ class TriageAnswer(BaseModel):
 
 # Коды, а не номера: у стоп-факторов в search_criteria.md своя нумерация, и номера путались.
 PREFILTER_CONDITIONS = {
-    "office": "офис или гибрид без релокации",
     "no_russia": "из России не нанимают",
     "junior": "грейд trainee, intern или junior",
     "not_product": "не продуктовая роль",
 }
-# В ленте ОАЭ офис в ОАЭ и «только для живущих в ОАЭ» не отсев: кандидат переедет сам.
+# В ленте ОАЭ «только для живущих в ОАЭ» не отсев: кандидат переедет сам.
 # Решает Sonnet по критериям, там же вето «только для граждан ОАЭ».
-UAE_IGNORED_CONDITIONS = frozenset({"office", "no_russia"})
+UAE_IGNORED_CONDITIONS = frozenset({"no_russia"})
 
 
 class PrefilterAnswer(BaseModel):
     """Ответ Haiku по полному тексту. Модель называет факты и условие, решение принимает код."""
 
-    reason: str = Field(description="Что текст говорит о формате, грейде и роли, с цитатой")
-    condition: Literal["none", "office", "no_russia", "junior", "not_product"] = Field(
+    reason: str = Field(description="Что текст говорит о гео, грейде и роли, с цитатой")
+    condition: Literal["none", "no_russia", "junior", "not_product"] = Field(
         description="Код выполненного условия отсева или none"
     )
 
@@ -251,7 +248,7 @@ class Assessment(BaseModel):
     location_format: str = Field(description="Гео и формат работы одной фразой")
     salary: str | None = Field(description="Вилка как в тексте, с валютой и периодом, если указаны")
     format_priority: Literal[
-        "remote_from_russia", "remote_abroad", "office_relocation", "unsuitable", "unknown"
+        "remote_from_russia", "remote_abroad", "office_relocation", "office_no_relocation", "unsuitable", "unknown"
     ]
     must_haves: list[str]
     missing_must_haves: list[str]
@@ -262,7 +259,7 @@ class Assessment(BaseModel):
     ru_evidence: str = Field(description="Полное обоснование RU-метки")
     stop_factors: list[
         Literal[
-            "office", "junior", "no_russia", "ukrainian", "low_salary",
+            "junior", "no_russia", "ukrainian", "low_salary",
             "foreign_team", "dev_required", "edtech_retail", "uae_nationals",
         ]
     ] = Field(description="Коды стоп-факторов, прямо подтверждённых текстом или LinkedIn; пусто, если нет")
@@ -515,7 +512,7 @@ class Scorer:
         if answer.condition == "none":
             return Triage(relevant=True, reason=answer.reason), usage
         if answer.condition in UAE_IGNORED_CONDITIONS and rules.uae_feed(feeds):
-            return Triage(relevant=True, reason=f"{answer.reason} (лента ОАЭ: формат не отсев)"), usage
+            return Triage(relevant=True, reason=f"{answer.reason} (лента ОАЭ: переезд не отсев)"), usage
         label = PREFILTER_CONDITIONS[answer.condition]
         return Triage(relevant=False, reason=f"{answer.reason} (отсев: {label})"), usage
 

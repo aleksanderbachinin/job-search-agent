@@ -4,7 +4,7 @@
   queued   — ждёт обработки воркером;
   baseline — была в фильтре до первого запуска, не оценивается;
   rejected — отсеяна (stage: already / rules / triage / stale / company / prefilter / score / gone
-               или код стоп-фактора из rules.STOP_FACTORS: foreign_team, office, edtech_retail…);
+               или код стоп-фактора из rules.STOP_FACTORS: foreign_team, edtech_retail…);
   shown    — карточка отправлена в бот;
   applied  — Александр откликнулся;
   skipped  — Александр пропустил (reason — причина);

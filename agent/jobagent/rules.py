@@ -15,17 +15,16 @@ UKRAINIAN_LETTERS = re.compile(r"[іїєґІЇЄҐ]")
 CYRILLIC = re.compile(r"[а-яёА-ЯЁіїєґІЇЄҐ]")
 UKRAINIAN_SHARE = 0.02
 
-# Стоп-фактор с 2026-11-03: вилка в рублях, верх которой ниже 250 тыс. в месяц. Нет верха —
-# сравниваем низ («от 150 000»). Другие валюты не трогаем: там месячные и годовые вилки вперемешку.
-MIN_SALARY_RUB = 250_000
+# Стоп-фактор с 2026-11-03: вилка в рублях, верх которой ниже порога в месяц (250 тыс., с 2026-12-14
+# 200 тыс.). Нет верха — сравниваем низ («от 150 000»). Другие валюты не трогаем: там месячные
+# и годовые вилки вперемешку.
+MIN_SALARY_RUB = 200_000
 
-# Стоп-фактор «офис или гибрид без релокации» по карточке (с 2026-11-16): формат указан, а удалёнки
-# в нём нет. До правила такие вакансии отсеивали Haiku и Sonnet: из 294 вне ленты релокации
-# откликов не было ни одного. Вакансии из лент с релокацией не трогаем: там офис с переездом подходит.
-FORMAT_NAMES = {"hybrid": "гибрид", "onsite": "офис"}
+# Формат работы не стоп-фактор с 2026-12-14: офис и гибрид без релокации подходят. До этого их
+# отсеивали правило по карточке (с 2026-11-16, около 10 вакансий в день), Haiku и Sonnet.
 RELOCATION_FEED = re.compile(r"relocation|релокац", re.IGNORECASE)
-# Лента ОАЭ (с 2026-11-23): офис или гибрид в ОАЭ и удалёнка с привязкой к ОАЭ подходят без
-# релокационной поддержки, кандидат переедет сам. Иностранная команда там не стоп-фактор.
+# Лента ОАЭ (с 2026-11-23): работа в ОАЭ подходит без релокационной поддержки, кандидат переедет сам.
+# «Из России не нанимают» и иностранная команда там не стоп-факторы.
 UAE_FEED = re.compile(r"\buae\b|оаэ|emirates|эмират", re.IGNORECASE)
 
 # Удалёнка, на которую берут только из США: из 157 таких в бот не попала ни одна (с 2026-11-16).
@@ -107,18 +106,21 @@ def relocation_feed(feeds: list[dict[str, Any]]) -> bool:
 # Стоп-факторы из search_criteria.md кодами. Оценка называет их в Assessment.stop_factors,
 # отсев решает код (pipeline): так видно, сколько отсеяно по каждому, и ошибочное вето ловится.
 STOP_FACTORS = {
-    "office": "офис или гибрид без релокации",
     "junior": "грейд trainee, intern или junior",
     "no_russia": "из России не нанимают, переезда нет",
     "ukrainian": "вакансия на украинском",
-    "low_salary": "вилка в рублях ниже 250 000",
+    "low_salary": "вилка в рублях ниже 200 000",
     "foreign_team": "иностранная команда",
     "dev_required": "обязателен опыт разработчика",
     "edtech_retail": "EdTech или ритейл",
     "uae_nationals": "только для граждан ОАЭ",
 }
+# Снятые стоп-факторы: в базе остались вакансии с этой ступенью, /stats и аудит называют их по-человечески.
+RETIRED_STOP_FACTORS = {
+    "office": "офис или гибрид без релокации (снят)",
+}
 # В ленте ОАЭ кандидат переезжает сам, иностранная команда там норма.
-UAE_EXEMPT_STOPS = frozenset({"office", "no_russia", "foreign_team"})
+UAE_EXEMPT_STOPS = frozenset({"no_russia", "foreign_team"})
 # Лента Forward Deployed: почти все такие роли в иностранных компаниях, кандидат на них согласен.
 # Формат, переезд и требования к коду там действуют как обычно.
 FD_FEED = re.compile(r"forward[\s-]?deploy|\bfde\b", re.IGNORECASE)
@@ -146,23 +148,14 @@ def exempt_stops(feeds: list[dict[str, Any]]) -> frozenset[str]:
 
 
 def format_exempt(feeds: list[dict[str, Any]]) -> bool:
-    """Офис, гибрид и удалёнка только из США по карточке не отсеиваются: ленты релокации и ОАЭ."""
+    """Удалёнка только из США по карточке не отсеивается: ленты релокации и ОАЭ."""
     return relocation_feed(feeds) or uae_feed(feeds)
-
-
-def no_remote(card: dict[str, Any]) -> str | None:
-    """Форматы через запятую, если формат указан и удалёнки в нём нет, иначе None."""
-    raw = card.get("work_format") or []
-    formats = [str(f).lower() for f in ([raw] if isinstance(raw, str) else raw)]
-    if not formats or "remote" in formats:
-        return None
-    return ", ".join(FORMAT_NAMES.get(f, f) for f in formats)
 
 
 def check_card(card: dict[str, Any], relocation: bool = False) -> str | None:
     """Причина отказа по карточке или None, если карточку стоит смотреть дальше.
 
-    relocation: вакансия пришла из ленты с релокацией, офис и гибрид там не отсеиваются.
+    relocation: вакансия пришла из ленты с релокацией или ОАЭ, регион «usa» там не отсеивается.
     """
     if card.get("has_applied"):
         return "уже откликался через Hirify"
@@ -178,8 +171,6 @@ def check_card(card: dict[str, Any], relocation: bool = False) -> str | None:
     # В ленте релокации США исключены фильтром Hirify, а регион «usa» там бывает и у офиса с переездом.
     if not relocation and card.get("remote_type") == USA_ONLY:
         return "удалёнка только из США"
-    if not relocation and (formats := no_remote(card)):
-        return f"формат без удалёнки: {formats}"
     title = card.get("title") or ""
     if HARD_REJECT.search(title):
         return f"роль не по профилю: {title}"

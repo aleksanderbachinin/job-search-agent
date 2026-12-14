@@ -136,7 +136,7 @@ def test_remote_vacancy_becomes_hirify_shaped_card_and_detail():
 def test_office_vacancy_has_no_format_so_text_decides():
     card, detail = to_vacancy(by_title("Product manager (AI"))
     assert card["work_format"] == [] and detail["company"] == "Reksoft"
-    assert rules.no_remote(card) is None
+    assert rules.check_card(card) is None
 
 
 def test_anonymous_vacancy_is_masked_and_email_contact_kept():

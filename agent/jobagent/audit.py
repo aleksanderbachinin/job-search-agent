@@ -35,7 +35,7 @@ STAGE_NAMES = {
     "prefilter": "по тексту",
     "score": "оценка ниже порога",
     "duplicate": "дубль из другого источника",
-    **{code: f"стоп-фактор: {name}" for code, name in rules.STOP_FACTORS.items()},
+    **{code: f"стоп-фактор: {name}" for code, name in {**rules.STOP_FACTORS, **rules.RETIRED_STOP_FACTORS}.items()},
 }
 
 

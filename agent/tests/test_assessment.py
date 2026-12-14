@@ -183,7 +183,8 @@ def test_haiku_writes_reason_before_verdict():
     ("condition", "relevant", "reason"),
     [
         ("none", True, "формат не указан, Senior PM"),
-        ("office", False, "гибрид в Москве, релокации нет (отсев: офис или гибрид без релокации)"),
+        ("none", True, "гибрид в Москве, релокации нет"),
+        ("no_russia", False, "удалёнка только из ЕС, из России не нанимают (отсев: из России не нанимают)"),
         ("not_product", False, "Backend-разработчик (отсев: не продуктовая роль)"),
     ],
 )
@@ -194,6 +195,25 @@ async def test_prefilter_decision_follows_condition_code(condition, relevant, re
     result, _ = await scorer.prefilter(detail(), [])
     assert result.relevant is relevant
     assert result.reason == reason
+
+
+def test_office_is_no_longer_a_stop_code():
+    # Офис или гибрид без релокации подходит: ни Haiku, ни Sonnet не могут назвать его вето.
+    conditions = transform_schema(PrefilterAnswer)["properties"]["condition"]["enum"]
+    assert "office" not in conditions and "no_russia" in conditions
+    stops = transform_schema(Assessment)["properties"]["stop_factors"]["items"]["enum"]
+    assert "office" not in stops and "foreign_team" in stops
+    with pytest.raises(ValueError):
+        make(stop_factors=["office"])
+
+
+def test_office_without_relocation_has_its_own_format_label():
+    from jobagent.cards import render_card
+
+    a = make(format_priority="office_no_relocation")
+    assert a.format_priority == "office_no_relocation"
+    text = render_card("t", a.model_dump(), [], detail())
+    assert "офис или гибрид без релокации" in text
 
 
 def test_prefilter_answer_lists_facts_before_condition():

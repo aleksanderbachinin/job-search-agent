@@ -21,6 +21,7 @@ FORMAT_LABELS = {
     "remote_from_russia": "удалёнка из России",
     "remote_abroad": "удалёнка, нужно жить в другой стране",
     "office_relocation": "офис с релокацией",
+    "office_no_relocation": "офис или гибрид без релокации",
     "unsuitable": "формат не подходит",
     "unknown": "формат неясен",
 }
@@ -260,7 +261,7 @@ STAGE_NAMES = {
     "foreign": "иностранная команда",
     "gone": "удалена с Hirify",
     "duplicate": "дубль из другого источника",
-    **{code: f"стоп-фактор: {name}" for code, name in rules.STOP_FACTORS.items()},
+    **{code: f"стоп-фактор: {name}" for code, name in {**rules.STOP_FACTORS, **rules.RETIRED_STOP_FACTORS}.items()},
 }
 
 

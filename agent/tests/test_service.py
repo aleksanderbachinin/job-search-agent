@@ -218,10 +218,12 @@ def test_ukrainian_vacancy_rejected():
 @pytest.mark.parametrize(
     "salary,rejected",
     [
-        ({"currency": "RUB", "min": 120000, "max": 220000}, True),
+        ({"currency": "RUB", "min": 120000, "max": 180000}, True),
         ({"currency": "RUB", "min": 150000, "max": None}, True),
-        ({"currency": "RUB", "min": 200000, "max": 250000}, False),
-        ({"currency": "RUB", "min": 250000, "max": None}, False),
+        ({"currency": "RUB", "min": None, "max": 199000}, True),
+        ({"currency": "RUB", "min": 150000, "max": 220000}, False),
+        ({"currency": "RUB", "min": 180000, "max": 200000}, False),
+        ({"currency": "RUB", "min": 200000, "max": None}, False),
         ({"currency": "RUB", "min": None, "max": None}, False),
         ({"currency": "RUB", "min": None, "max": 160000}, True),
         ({"currency": "RUB", "min": "150000", "max": None}, False),
@@ -238,31 +240,14 @@ def test_low_rub_salary_rejected(salary, rejected):
 
 
 @pytest.mark.parametrize(
-    "work_format,rejected",
-    [
-        (["remote"], False),
-        (["hybrid", "remote"], False),
-        (["onsite", "remote", "hybrid"], False),
-        ([], False),
-        (None, False),
-        (["hybrid"], True),
-        (["onsite"], True),
-        (["hybrid", "onsite"], True),
-        (["Hybrid"], True),
-        ("remote", False),
-        ("hybrid", True),
-    ],
+    "work_format", [["remote"], ["hybrid", "remote"], [], None, ["hybrid"], ["onsite"], ["hybrid", "onsite"], "hybrid"]
 )
-def test_format_without_remote_rejected(work_format, rejected):
-    reason = rules.check_card({**CARD, "work_format": work_format})
-    assert (reason is not None) == rejected
-    if rejected:
-        assert reason.startswith("формат без удалёнки")
+def test_any_work_format_passes_card_rules(work_format):
+    # Офис и гибрид без удалёнки больше не стоп-фактор: правила по карточке формат не смотрят.
+    assert rules.check_card({**CARD, "work_format": work_format}) is None
 
 
-def test_format_without_remote_kept_for_relocation_feed():
-    card = {**CARD, "work_format": ["onsite"]}
-    assert rules.check_card(card, relocation=True) is None
+def test_relocation_feed_detected_by_name():
     reloc = [{"id": 67562, "name": "Product Manager — relocation (TG)"}]
     plain = [{"id": 31447, "name": "Product Manager — remote/hybrid (TG)"}]
     assert rules.relocation_feed(reloc + plain)
@@ -273,12 +258,12 @@ def test_format_without_remote_kept_for_relocation_feed():
 UAE_FEED = [{"id": 92501, "name": "UAE: relocation or remote"}]
 
 
-def test_uae_feed_detected_and_exempt_from_format_rules():
+def test_uae_feed_detected_and_exempt_from_usa_only_rule():
     plain = [{"id": 31447, "name": "Product Manager — remote/hybrid (TG)"}]
     assert rules.uae_feed(UAE_FEED + plain)
     assert rules.uae_feed([{"id": 1, "name": "Вакансии в ОАЭ"}])
     assert not rules.uae_feed(plain) and not rules.uae_feed([])
-    # Офис в ОАЭ и удалёнка с привязкой к ОАЭ проходят правила по карточке.
+    # Регион «usa» в лентах ОАЭ и релокации бывает и у офиса с переездом: правило «только США» молчит.
     assert rules.format_exempt(UAE_FEED)
     assert rules.format_exempt([{"id": 67562, "name": "Product Manager — relocation (TG)"}])
     assert not rules.format_exempt(plain)
@@ -333,7 +318,7 @@ class FakeScorer:
         return Triage(relevant=self.relevant, reason="не PM"), Usage("haiku", 100, 10, 0)
 
     async def prefilter(self, d, feeds):
-        reason = "гибрид в Москве, релокации нет"
+        reason = "из России не нанимают, переезда нет"
         return Triage(relevant=self.prefilter_relevant, reason=reason), Usage("haiku", 1200, 60, 3000, 0)
 
     async def assess(self, d, feeds):
@@ -380,7 +365,7 @@ async def test_pipeline_prefilter_reject_skips_sonnet(db):
     scorer = FakeScorer(prefilter_relevant=False)
     v, hirify, sink = await run_one(db, scorer)
     assert v.status == "rejected" and v.stage == "prefilter"
-    assert v.reason == "гибрид в Москве, релокации нет"
+    assert v.reason == "из России не нанимают, переезда нет"
     assert hirify.reads == 1 and scorer.assessed == 0 and not sink.cards
     assert (await db.event_counts(None))["rejected:prefilter"] == 1
 
@@ -446,7 +431,7 @@ async def test_pipeline_stop_factor_checked_before_score(db):
     assert v.stage == "edtech_retail"
 
 
-@pytest.mark.parametrize(("stop", "shown"), [("office", True), ("no_russia", True), ("foreign_team", True), ("junior", False)])
+@pytest.mark.parametrize(("stop", "shown"), [("no_russia", True), ("foreign_team", True), ("junior", False)])
 async def test_pipeline_uae_feed_ignores_format_and_team_stop_factors(db, stop, shown):
     await db.upsert_card(CARD, UAE_FEED, source="webhook")
     p = Pipeline(db, FakeHirify(detail()), StopScorer([stop], score=4), FakeSink(), 4, 7)
@@ -456,7 +441,7 @@ async def test_pipeline_uae_feed_ignores_format_and_team_stop_factors(db, stop, 
 
 
 @pytest.mark.parametrize(
-    ("stop", "shown"), [("foreign_team", True), ("office", False), ("no_russia", False), ("dev_required", False)]
+    ("stop", "shown"), [("foreign_team", True), ("no_russia", False), ("dev_required", False)]
 )
 async def test_pipeline_fd_feed_ignores_only_foreign_team(db, stop, shown):
     await db.upsert_card(CARD, FD_FEED, source="webhook")
@@ -740,6 +725,15 @@ async def test_pipeline_keeps_onsite_from_relocation_feed(db):
     card = {**CARD, "work_format": ["onsite"]}
     await db.upsert_card(card, [{"id": 67562, "name": "Product Manager — relocation (TG)"}], source="webhook")
     p = Pipeline(db, FakeHirify(detail(work_format=["onsite"])), FakeScorer(score=5), FakeSink(), 4, 7)
+    await p.process_safely(await db.next_queued())
+    assert (await db.get(CARD["slug"])).status == "shown"
+
+
+async def test_pipeline_shows_hybrid_from_plain_feed(db):
+    # Офис и гибрид без релокации подходят: вакансия из обычной ленты доходит до карточки.
+    card = {**CARD, "work_format": ["hybrid"]}
+    await db.upsert_card(card, [{"id": 31447, "name": "Product Manager — remote/hybrid (TG)"}], source="webhook")
+    p = Pipeline(db, FakeHirify(detail(work_format=["hybrid"])), FakeScorer(score=5), FakeSink(), 4, 7)
     await p.process_safely(await db.next_queued())
     assert (await db.get(CARD["slug"])).status == "shown"
 
