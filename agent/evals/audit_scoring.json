@@ -86,6 +86,41 @@
    "slug": "facancy-372661",
    "expect": "reject",
    "note": "аудит 2026-12-10: верно, стадия score"
+  },
+  {
+   "slug": "1594111-technical-product-lead-adtech",
+   "expect": "reject",
+   "note": "аудит 2026-12-11: верно, стадия score"
+  },
+  {
+   "slug": "1588170-forward-deployed-engineer-ai",
+   "expect": "reject",
+   "note": "аудит 2026-12-11: верно, стадия score"
+  },
+  {
+   "slug": "1595565-head-product-ai-legaltech",
+   "expect": "reject",
+   "note": "аудит 2026-12-11: верно, стадия score"
+  },
+  {
+   "slug": "1587647-project-lead-robotics",
+   "expect": "reject",
+   "note": "аудит 2026-12-11: верно, стадия score"
+  },
+  {
+   "slug": "1586708-senior-forward-deployed-ai-engineer",
+   "expect": "reject",
+   "note": "аудит 2026-12-11: верно, стадия score"
+  },
+  {
+   "slug": "1596903-rukovoditel-napravleniia-v-otdel-strategii-prodvizeniia-prodaz-kreditnyx-produktov-v-crm-fintech",
+   "expect": "reject",
+   "note": "аудит 2026-12-12: верно, стадия score"
+  },
+  {
+   "slug": "1598941-gds-product-owner-sirena-galileo",
+   "expect": "reject",
+   "note": "аудит 2026-12-12: верно, стадия score"
   }
  ]
 }

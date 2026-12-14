@@ -239,6 +239,11 @@ def test_low_rub_salary_rejected(salary, rejected):
         assert reason.startswith("зарплата до ")
 
 
+def test_low_salary_reason_keeps_comma():
+    reason = rules.check_card({**CARD, "salary": {"currency": "RUB", "min": 100000, "max": 150000}})
+    assert reason == "зарплата до 150 000 ₽, ниже 200 000 ₽"
+
+
 @pytest.mark.parametrize(
     "work_format", [["remote"], ["hybrid", "remote"], [], None, ["hybrid"], ["onsite"], ["hybrid", "onsite"], "hybrid"]
 )
@@ -426,13 +431,25 @@ async def test_pipeline_stop_factor_vetoes_even_with_high_score(db):
     assert "иностранная команда" in v.reason and not sink.cards
 
 
+@pytest.mark.parametrize(("format_priority", "shown"), [("office_relocation", True), ("office_no_relocation", False)])
+async def test_only_relocation_lifts_foreign_team_veto(db, format_priority, shown):
+    # Офис без релокации подходит по формату, но иностранную команду не прощает: переезжать некуда.
+    v, _, _ = await run_one(db, StopScorer(["foreign_team"], ru_label="foreign", format_priority=format_priority, score=4))
+    assert (v.status == "shown") is shown
+
+
+def test_stats_name_retired_office_stage():
+    text = render_stats({"received": 1, "rejected:office": 1}, {}, "за 7 дней")
+    assert "офис или гибрид без релокации (снят)" in text
+
+
 async def test_pipeline_stop_factor_checked_before_score(db):
     v, _, _ = await run_one(db, StopScorer(["edtech_retail"], score=2))
     assert v.stage == "edtech_retail"
 
 
 @pytest.mark.parametrize(("stop", "shown"), [("no_russia", True), ("foreign_team", True), ("junior", False)])
-async def test_pipeline_uae_feed_ignores_format_and_team_stop_factors(db, stop, shown):
+async def test_pipeline_uae_feed_ignores_no_russia_and_team_stop_factors(db, stop, shown):
     await db.upsert_card(CARD, UAE_FEED, source="webhook")
     p = Pipeline(db, FakeHirify(detail()), StopScorer([stop], score=4), FakeSink(), 4, 7)
     await p.process_safely(await db.next_queued())

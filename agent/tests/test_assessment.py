@@ -207,6 +207,22 @@ def test_office_is_no_longer_a_stop_code():
         make(stop_factors=["office"])
 
 
+def test_stop_factor_codes_match_numbered_criteria():
+    # Промпт оценки ссылается на стоп-факторы по порядку: коды и пункты в критериях не должны разойтись.
+    import re
+
+    from jobagent import rules
+    from jobagent.scoring import SCORING_INSTRUCTIONS
+
+    text = (AGENT_DIR.parent / "search_criteria.md").read_text(encoding="utf-8")
+    section = text.split("## Стоп-факторы", 1)[1].split("\n## ", 1)[0]
+    numbered = re.findall(r"^(\d+)\. ", section, re.MULTILINE)
+    codes = transform_schema(Assessment)["properties"]["stop_factors"]["items"]["enum"]
+    assert list(rules.STOP_FACTORS) == codes
+    assert numbered == [str(n) for n in range(1, len(codes) + 1)]
+    assert f"стоп-факторов 1–{len(codes)} в критериях" in SCORING_INSTRUCTIONS
+
+
 def test_office_without_relocation_has_its_own_format_label():
     from jobagent.cards import render_card
 

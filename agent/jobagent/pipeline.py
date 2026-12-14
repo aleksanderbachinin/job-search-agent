@@ -224,6 +224,9 @@ class Pipeline:
         is_facancy = v.source == facancy.SOURCE
         mine = {**detail, "title": detail.get("title") or v.title}
         for other in await self.db.processed_since(since, facancy.SOURCE, same_source=not is_facancy):
+            # Копию отсеяли по снятому правилу (офис, вилка до 250 000): эту разбираем заново.
+            if other.status == "rejected" and rules.retired_rejection(other.stage, other.reason):
+                continue
             theirs = {**(other.detail or {}), "title": (other.detail or {}).get("title") or other.title}
             theirs.setdefault("company", other.company)
             if dedup.is_duplicate(*((mine, theirs) if is_facancy else (theirs, mine))):
@@ -306,8 +309,8 @@ class Pipeline:
         stops: list[str], feeds: list[dict], known: dict | None, ru_label: str, format_priority: str = ""
     ) -> list[str]:
         """Стоп-факторы, которые отсеивают. «Иностранная команда» без метки ❌ не отсев (код без
-        доказательств), метка ❌ без кода тоже: владелец видит её в карточке. В ленте ОАЭ формат и
-        команда не отсев, в ленте Forward Deployed команда не отсев; метка владельца «RU-компания»
+        доказательств), метка ❌ без кода тоже: владелец видит её в карточке. В ленте ОАЭ «из России
+        не нанимают» и команда не отсев, в ленте Forward Deployed команда не отсев; метка владельца «RU-компания»
         снимает вето команды. С релокацией (офис или гибрид с переездом) команда тоже не отсев:
         кандидат переезжает сам (10.12: за 02–10.12 так не дошли до бота 4 вакансии с оценкой 4),
         но не для компании, которую владелец сам пометил «Не RU»."""

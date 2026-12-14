@@ -422,7 +422,7 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; }
             <li>уже откликались через Hirify или вакансия уже в трекере;</li>
             <li>все грейды из trainee, intern, junior (junior + middle проходит);</li>
             <li>вакансия на украинском: разметка Hirify <code>ua</code> или буквы і, ї, є, ґ больше 2% кириллицы (с 27.10);</li>
-            <li>вилка в рублях с верхом ниже 250 000 ₽ в месяц; без верха сравнивается низ, другие валюты не проверяются;</li>
+            <li>вилка в рублях с верхом ниже 200 000 ₽ в месяц; без верха сравнивается низ, без вилки вакансия проходит, другие валюты не проверяются;</li>
             <li>дизайнер продукта, продуктовый или data-аналитик, data scientist, UX/UI;</li>
             <li>developer, engineer, QA, DevOps, HR, sales, support, SMM, юрист и т.п., если в названии нет product, PM, PO, growth, marketing, CPO, builder. «AI Product Engineer» проходит, «Backend Engineer» нет.</li>
           </ul>
@@ -465,8 +465,8 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; }
           <div class="head"><h3>Haiku по полному тексту</h3><span class="cost">≈ 0,02 цента</span></div>
           <ul>
             <li>до LinkedIn-проверки и Sonnet: отсеянная здесь вакансия не тратит ни кредиты, ни оценку;</li>
-            <li>модель пишет, что текст говорит о формате, грейде и роли, и называет сработавшее условие. Отсеивает код по этому ответу;</li>
-            <li>условия: формат назван, и все варианты — офис или гибрид без релокации; из России не нанимают; все грейды junior и ниже; роль не продуктовая (growth и product marketing подходят);</li>
+            <li>модель пишет, что текст говорит о гео, грейде и роли, и называет сработавшее условие. Отсеивает код по этому ответу;</li>
+            <li>условия: из России не нанимают; все грейды junior и ниже; роль не продуктовая (growth и product marketing подходят);</li>
             <li>при сомнении пропускает дальше. Домен, требования и ЗП не оценивает: это работа Sonnet.</li>
           </ul>
           <div class="where">Управление: <code>PREFILTER</code> в <code>.env</code> (0 выключает), промпт <code>PREFILTER_INSTRUCTIONS</code> в <code>scoring.py</code>. Проверка правки: <code>cli eval prefilter</code></div>
@@ -829,7 +829,7 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; }
     { t: "Growth Product Manager", c: "B2B SaaS", stop: null, score: 4, why: "growth и активация совпадают, в LinkedIn русскоязычные основатели", li: true },
     { t: "Product Owner, банк", c: "Банк", stop: "read", why: "опубликована 12 дней назад" },
     { t: "AI Product Manager", c: "", stop: "sonnet", score: 3, why: "на грани", real: true },
-    { t: "Product Manager, гибрид в Москве", c: "Маркетплейс", stop: "prefilter", why: "гибрид без релокации" },
+    { t: "Product Manager, удалёнка только из ЕС", c: "Маркетплейс", stop: "prefilter", why: "из России не нанимают" },
     { t: "Middle Performance Marketer (AI)", c: "", stop: "sonnet", score: 2, why: "middle performance, низкая ЗП", real: true },
     { t: "Product Manager", c: "EdTech", stop: "rules", why: "уже откликались" },
     { t: "Менеджер по продукту AI", c: "", stop: "sonnet", score: 3, why: "на грани", real: true }

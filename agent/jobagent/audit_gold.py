@@ -28,7 +28,7 @@ ABOUT = (
 def step_for(stage: str | None, verdict: str) -> str | None:
     if stage in STEP_OF_STAGE:
         return STEP_OF_STAGE[stage]
-    if stage in rules.STOP_FACTORS and verdict == "miss":
+    if (stage in rules.STOP_FACTORS or stage in rules.RETIRED_STOP_FACTORS) and verdict == "miss":
         return "scoring"
     return None
 
@@ -37,15 +37,18 @@ async def collect(conn: aiosqlite.Connection) -> dict[str, list[dict]]:
     """Последний ответ аудита по каждой вакансии, разложенный по шагам."""
     latest: dict[str, tuple[str, dict]] = {}
     async with conn.execute(
-        "SELECT e.slug, e.data, e.created_at FROM events e JOIN vacancies v ON v.slug = e.slug "
+        "SELECT e.slug, e.data, e.created_at, v.reason FROM events e JOIN vacancies v ON v.slug = e.slug "
         "WHERE e.type = 'audit' AND v.status NOT IN ('applied', 'skipped') ORDER BY e.id"
     ) as cur:
-        async for slug, data, created_at in cur:
-            latest[slug] = (created_at, json.loads(data or "{}"))
+        async for slug, data, created_at, reason in cur:
+            latest[slug] = (created_at, json.loads(data or "{}"), reason)
     out: dict[str, list[dict]] = {step: [] for step in FILES}
-    for slug, (created_at, d) in latest.items():
+    for slug, (created_at, d, reason) in latest.items():
         verdict, stage = d.get("verdict"), d.get("stage")
         if verdict not in ("ok", "miss") or not (step := step_for(stage, verdict)):
+            continue
+        # «Верно отсеял» по снятому правилу (офис, старый порог вилки) устарело; «зря» осталось верным.
+        if verdict == "ok" and rules.retired_rejection(stage, reason):
             continue
         out[step].append({
             "slug": slug,

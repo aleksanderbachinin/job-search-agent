@@ -98,6 +98,11 @@ def low_salary(vacancy: dict[str, Any]) -> int | None:
     return int(top) if 0 < top < MIN_SALARY_RUB else None
 
 
+def _rub(amount: int) -> str:
+    """150000 → «150 000». Раньше разделители меняли во всей строке и съедали запятую перед «ниже»."""
+    return f"{amount:,}".replace(",", " ")
+
+
 def relocation_feed(feeds: list[dict[str, Any]]) -> bool:
     """Пришла ли вакансия из ленты с релокацией (по названию ленты)."""
     return any(RELOCATION_FEED.search(str(f.get("name") or "")) for f in feeds)
@@ -119,10 +124,18 @@ STOP_FACTORS = {
 RETIRED_STOP_FACTORS = {
     "office": "офис или гибрид без релокации (снят)",
 }
+# Следы снятых правил в причинах отсева: Haiku по тексту за офис, правило по карточке за формат,
+# правило и Sonnet за вилку по старому порогу 250 000 (с 2026-12-14 порог 200 000).
+RETIRED_REASON_MARKERS = ("(отсев: офис или гибрид без релокации)", "формат без удалёнки", "ниже 250 000")
+
+
+def retired_rejection(stage: str | None, reason: str | None) -> bool:
+    """Отсев по правилу, которого больше нет: такой вакансии нельзя верить как дублю или разметке."""
+    return stage in RETIRED_STOP_FACTORS or any(m in (reason or "") for m in RETIRED_REASON_MARKERS)
 # В ленте ОАЭ кандидат переезжает сам, иностранная команда там норма.
 UAE_EXEMPT_STOPS = frozenset({"no_russia", "foreign_team"})
 # Лента Forward Deployed: почти все такие роли в иностранных компаниях, кандидат на них согласен.
-# Формат, переезд и требования к коду там действуют как обычно.
+# «Из России не нанимают» и требования к коду там действуют как обычно.
 FD_FEED = re.compile(r"forward[\s-]?deploy|\bfde\b", re.IGNORECASE)
 FD_EXEMPT_STOPS = frozenset({"foreign_team"})
 
@@ -167,7 +180,7 @@ def check_card(card: dict[str, Any], relocation: bool = False) -> str | None:
     if is_ukrainian(card):
         return "вакансия на украинском"
     if top := low_salary(card):
-        return f"зарплата до {top:,} ₽, ниже {MIN_SALARY_RUB:,} ₽".replace(",", " ")
+        return f"зарплата до {_rub(top)} ₽, ниже {_rub(MIN_SALARY_RUB)} ₽"
     # В ленте релокации США исключены фильтром Hirify, а регион «usa» там бывает и у офиса с переездом.
     if not relocation and card.get("remote_type") == USA_ONLY:
         return "удалёнка только из США"

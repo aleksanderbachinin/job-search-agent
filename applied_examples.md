@@ -17,7 +17,7 @@
 - Скрытая компания — Product Owner (AI-инструменты для дизайна)
 - Скрытая компания — Head of Product (B2C, несколько рынков)
 - Пакеты без расшифровки роли: Growth, HUD, Joom, Mayflower, PhotoRoom, Prequel, ggsel, inDrive, trivago, MurphyAI, Tabby, BancoPlata, FundraiseUp, Head of Growth (Wellness), TaxDome, KORPA, VLprojects, Maritime AI, Intch, QIC, AI Product Builder
-- Убраны 2026-12-02: ROSSKO (ритейл, стоп-фактор 8) и TryHackMe (EdTech): откликался до этих стоп-факторов
+- Убраны 2026-12-02: ROSSKO (ритейл, стоп-фактор 7) и TryHackMe (EdTech): откликался до этих стоп-факторов
 
 ## Добавленные Александром
 

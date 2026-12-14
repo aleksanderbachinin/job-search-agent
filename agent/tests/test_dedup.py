@@ -192,6 +192,23 @@ async def test_rejected_after_full_text_counts_as_duplicate(db):
     assert (await db.get(slug)).stage == "duplicate"
 
 
+@pytest.mark.parametrize(
+    "stage, reason",
+    [
+        ("prefilter", "гибрид в Москве, релокации нет (отсев: офис или гибрид без релокации)"),
+        ("office", "4/5, стоп-фактор: офис или гибрид без релокации. Москва, офис"),
+        ("low_salary", "4/5, стоп-фактор: вилка в рублях ниже 250 000. до 220 000 ₽"),
+    ],
+)
+async def test_copy_rejected_by_retired_rule_does_not_count(db, stage, reason):
+    # Копию отсеяли по правилу, которого больше нет: новую вакансию надо разобрать заново.
+    await add_hirify(db, status="rejected", stage=stage)
+    await db.update(CARD["slug"], reason=reason)
+    slug = await add_facancy(db)
+    await pipeline(db).process_safely(await db.get(slug))
+    assert (await db.get(slug)).stage != "duplicate"
+
+
 async def test_two_hirify_vacancies_are_not_checked_against_each_other(db):
     # Дубли внутри Hirify решает slug; правило только между источниками.
     await add_hirify(db, status="shown")

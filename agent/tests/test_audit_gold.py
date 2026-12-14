@@ -4,10 +4,10 @@ from jobagent import audit_gold
 from test_service import CARD, db  # noqa: F401
 
 
-async def audited(db, i, stage, verdict, score=3):
+async def audited(db, i, stage, verdict, score=3, reason=None):
     card = {**CARD, "vacancy_id": 8000 + i, "slug": f"{8000 + i}-pm", "title": f"PM {i}"}
     await db.upsert_card(card, [], source="webhook")
-    await db.update(card["slug"], status="rejected", stage=stage, score=score)
+    await db.update(card["slug"], status="rejected", stage=stage, score=score, reason=reason)
     await db.log_event("audit", card["slug"], verdict=verdict, stage=stage)
     return card["slug"]
 
@@ -26,6 +26,19 @@ async def test_audit_labels_go_to_the_step_that_rejected(db):
     assert sorted((i["slug"], i["expect"]) for i in got["scoring"]) == sorted(
         [(low, "reject"), (wrong, "pass"), (veto_miss, "pass")]
     )
+
+
+async def test_retired_office_rejections_keep_only_misses(db):
+    # «Офис или гибрид без релокации» больше не отсев: «верно» по нему устарело, «зря» стало верным.
+    office = "гибрид в Москве (отсев: офис или гибрид без релокации)"
+    await audited(db, 1, "prefilter", "ok", score=None, reason=office)
+    pre_miss = await audited(db, 2, "prefilter", "miss", score=None, reason=office)
+    await audited(db, 3, "office", "ok", score=4, reason="4/5, стоп-фактор: офис или гибрид без релокации.")
+    veto_miss = await audited(db, 4, "office", "miss", score=4, reason="4/5, стоп-фактор: офис или гибрид без релокации.")
+    still = await audited(db, 5, "prefilter", "ok", score=None, reason="Junior PM (отсев: грейд trainee, intern или junior)")
+    got = await audit_gold.collect(db.conn)
+    assert sorted((i["slug"], i["expect"]) for i in got["prefilter"]) == sorted([(pre_miss, "pass"), (still, "reject")])
+    assert [(i["slug"], i["expect"]) for i in got["scoring"]] == [(veto_miss, "pass")]
 
 
 async def test_later_audit_answer_wins(db):
