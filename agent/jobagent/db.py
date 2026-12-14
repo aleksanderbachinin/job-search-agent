@@ -357,19 +357,18 @@ class Database:
             row = await cur.fetchone()
         return Vacancy.from_row(row) if row else None
 
-    async def processed_since(self, since: str, source: str, same_source: bool) -> list[Vacancy]:
-        """Разобранные вакансии с полным текстом и компанией, созданные не раньше since: показанные,
-        с решением владельца и отсеянные по тексту. same_source=False: из любых других источников.
-        Для поиска дублей между источниками."""
-        op = "=" if same_source else "!="
+    async def processed_since(self, since: str) -> list[Vacancy]:
+        """Разобранные вакансии с полным текстом из всех источников, созданные не раньше since:
+        показанные, с решением владельца и отсеянные по тексту. Для поиска дублей. Компания может
+        быть пустой: Facancy её иногда скрывает, а дубль узнаётся по тексту или ссылке."""
         async with self.conn.execute(
-            f"""SELECT * FROM vacancies
-                WHERE source {op} ? AND created_at >= ? AND company IS NOT NULL AND detail IS NOT NULL
+            """SELECT * FROM vacancies
+                WHERE created_at >= ? AND detail IS NOT NULL
                   AND (status IN ('shown', 'applied', 'skipped')
                        OR (status = 'rejected'
                            AND COALESCE(stage, '') NOT IN ('rules', 'triage', 'already', 'gone', 'stale', 'duplicate')))
                 ORDER BY created_at""",
-            (source, since),
+            (since,),
         ) as cur:
             return [Vacancy.from_row(row) async for row in cur]
 

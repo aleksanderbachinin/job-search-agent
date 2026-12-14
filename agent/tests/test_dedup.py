@@ -1,9 +1,10 @@
-"""Дубли между источниками: одна вакансия из Hirify и с Facancy даёт одну карточку.
+"""Дубли: одна вакансия из Hirify и с Facancy или дважды из Hirify даёт одну карточку.
 
 Правило подобрано на снимке базы 02.12 и 83 вакансиях Facancy за 20.11-02.12: одна компания и
 (текст совпадает наполовину, или название Facancy целиком входит в название Hirify и текст хоть
 немного совпадает). Две разные роли одной компании с общим шаблоном текста (Playerok B2B и B2C)
-не склеиваются.
+не склеиваются. На снимке 14.12 добавлены общая ссылка на отклик (Tutu, Фитмост) и почти
+одинаковый текст при разном написании компании или без неё (Хабр и Habr).
 """
 
 from datetime import UTC, datetime, timedelta
@@ -98,16 +99,102 @@ def test_shared_template_with_different_segment_is_not_merged():
     assert not dedup.is_duplicate(f, h)
 
 
-def test_different_company_is_never_duplicate():
+# Половина текста о биллинге, половина о рекламе: общий шаблон, но не одна вакансия.
+MIXED = BILLING.split(" Требования:")[0] + ". " + ADS
+
+
+def test_different_company_with_partly_shared_text_is_not_duplicate():
     f = fac_detail("Product Manager (billing) в сервис Циан", BILLING)
-    h = hir_detail("Product Manager (Billing)", BILLING, company="Домклик")
+    h = hir_detail("Product Manager (Billing)", MIXED, company="Домклик")
+    assert 0.3 <= dedup.text_similarity(f["description"], h["description"]) < dedup.SAME_TEXT
     assert not dedup.is_duplicate(f, h)
 
 
-def test_unknown_company_is_never_duplicate():
+def test_unknown_company_with_partly_shared_text_is_not_duplicate():
     f = fac_detail("Product Manager (billing) в финтех-компанию", BILLING, company=None)
-    h = hir_detail("Product Manager (Billing)", BILLING, company=None)
+    h = hir_detail("Product Manager (Billing)", MIXED, company=None)
     assert not dedup.is_duplicate(f, h)
+
+
+@pytest.mark.parametrize("fac_company, hir_company", [("Хабр", "Habr"), (None, "Хабр"), ("Магнит", "Magnit Tech")])
+def test_nearly_same_text_is_duplicate_whatever_the_company_spelling(fac_company, hir_company):
+    # Хабр: копия с Facancy без компании совпала с Hirify на 0,94, две копии в Hirify («Хабр», «Habr») на 1,00.
+    f = fac_detail("Продакт-менеджер AI-driven проектов в экосистему сервисов для IT-сообщества", BILLING, company=fac_company)
+    h = hir_detail("Продакт-менеджер AI-driven проектов", BILLING, company=hir_company)
+    assert dedup.is_duplicate(f, h)
+
+
+def test_company_domain_suffix_is_ignored():
+    assert dedup.company_key("Tutu.ru") == dedup.company_key("tutu") == "tutu"
+    assert dedup.company_key("Agentplace.io") == dedup.company_key("Agentplace")
+
+
+def with_link(d, url):
+    return {**d, "contact": {"contacts": [{"type": "url", "value": url}], "linkedin": None}}
+
+
+def test_same_apply_link_is_duplicate_even_when_text_differs():
+    # Фитмост: Hirify переписал текст (совпадение 0,21), но обе копии ведут на hh.ru/vacancy/140250040.
+    f = with_link(fac_detail("Middle Product Manager в сервис Фитмост", BILLING, company="Фитмост"), "https://hh.ru/vacancy/140250040")
+    h = with_link(hir_detail("Middle Product Manager (B2C)", ADS, company="Фитмост"), "https://www.hh.ru/vacancy/140250040/?utm_source=x")
+    assert dedup.is_duplicate(f, h)
+    # Tutu: компания записана как «Tutu.ru» и «tutu», ссылка одна.
+    f = with_link(fac_detail("Старший менеджер по продукту в сервис Tutu.ru", BILLING, company="Tutu.ru"), "https://hr.tutu.ru/vacancies/po")
+    h = with_link(hir_detail("Старший менеджер по продукту (Кэп)", ADS, company="tutu"), "https://hr.tutu.ru/vacancies/po")
+    assert dedup.is_duplicate(f, h)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.linkedin.com/in/recruiter-name/",  # рекрутер ведёт много вакансий
+        "https://t.me/hr_channel/15",
+        "https://hh.ru/employer/12345",  # страница компании, а не вакансии
+        "https://company.ru/careers",
+        "https://www.cian.ru/career/vacancies/",
+    ],
+)
+def test_shared_generic_link_does_not_merge_different_roles(url):
+    f = with_link(fac_detail("Unit Product Lead (Рекламная платформа) в сервис Циан", ADS), url)
+    h = with_link(hir_detail("Product Manager (Billing)", BILLING), url)
+    assert not dedup.is_duplicate(f, h)
+
+
+# --- две вакансии Hirify ---
+
+
+def test_hirify_repost_with_same_text_is_duplicate():
+    a = hir_detail("Продакт-менеджер AI-driven проектов", BILLING, company="Хабр")
+    b = hir_detail("Продакт-менеджер AI-driven проектов", BILLING, company="Habr")
+    assert dedup.is_repost(a, b)
+
+
+def test_hirify_repost_with_same_title_and_edited_text_is_duplicate():
+    # Tether, Sigma: то же название, текст совпал на 0,6-0,7.
+    a = hir_detail("Technical Product Manager (P2P Core)", BILLING, company="Tether")
+    b = hir_detail("Technical Product Manager (P2P Core)", MIXED, company="Tether")
+    assert dedup.TEXT_ALONE <= dedup.text_similarity(a["description"], b["description"]) < dedup.SAME_TEXT
+    assert dedup.is_repost(a, b)
+
+
+@pytest.mark.parametrize(
+    "title_a, title_b",
+    [
+        ("Senior Product Manager – Ecosystem", "Senior Product Manager – Marketplace Connectors"),  # Tradebyte: две роли
+        ("Product Manager", "Product Manager"),  # одни общие слова: роль не различить
+    ],
+)
+def test_hirify_roles_with_shared_template_are_not_merged(title_a, title_b):
+    a = hir_detail(title_a, BILLING, company="Tradebyte")
+    b = hir_detail(title_b, MIXED, company="Tradebyte")
+    assert not dedup.is_repost(a, b)
+
+
+def test_hirify_same_link_is_duplicate():
+    # Uzum: две вакансии Hirify ведут на одну hh.ru/vacancy/139703266.
+    a = with_link(hir_detail("Продакт менеджер (AI Assistant)", BILLING, company="Uzum Market"), "https://hh.ru/vacancy/139703266")
+    b = with_link(hir_detail("Senior Product Manager (AI Assistant)", ADS, company="Uzum"), "https://hh.ru/vacancy/139703266")
+    assert dedup.is_repost(a, b)
 
 
 # --- в пайплайне ---
@@ -209,14 +296,49 @@ async def test_copy_rejected_by_retired_rule_does_not_count(db, stage, reason):
     assert (await db.get(slug)).stage != "duplicate"
 
 
-async def test_two_hirify_vacancies_are_not_checked_against_each_other(db):
-    # Дубли внутри Hirify решает slug; правило только между источниками.
+async def test_second_hirify_vacancy_with_same_text_is_duplicate(db):
+    # Hirify выкладывает одну вакансию дважды под разными id (Хабр и Habr, Simple Group).
     await add_hirify(db, status="shown")
     other = {**CARD, "vacancy_id": 1071420, "slug": "1071420-product-manager-billing"}
     await db.upsert_card(other, [{"id": 1, "name": "PM remote"}], source="reconcile")
     p = pipeline(db, hirify_detail=detail(company="Циан", title="Product Manager (Billing)", description=BILLING))
     await p.process_safely(await db.get(other["slug"]))
+    v = await db.get(other["slug"])
+    assert (v.status, v.stage) == ("rejected", "duplicate")
+    assert CARD["slug"] in v.reason and "Hirify" in v.reason
+
+
+async def test_second_hirify_role_of_same_company_is_not_duplicate(db):
+    await add_hirify(db, status="shown")
+    other = {**CARD, "vacancy_id": 1071420, "slug": "1071420-unit-lead-ads"}
+    await db.upsert_card(other, [{"id": 1, "name": "PM remote"}], source="reconcile")
+    p = pipeline(db, hirify_detail=detail(company="Циан", title="Unit Product Lead (Ads)", description=ABOUT + ADS))
+    await p.process_safely(await db.get(other["slug"]))
     assert (await db.get(other["slug"])).stage != "duplicate"
+
+
+async def test_facancy_copy_without_company_is_duplicate(db):
+    # Facancy скрыла компанию (Хабр): узнаём копию по тексту.
+    await add_hirify(db, status="shown")
+    slug = await add_facancy(db)
+    v = await db.get(slug)
+    await db.update(slug, company=None, detail={**v.detail, "company": None, "company_masked": True})
+    await pipeline(db).process_safely(await db.get(slug))
+    assert (await db.get(slug)).stage == "duplicate"
+
+
+async def test_two_facancy_vacancies_are_not_compared(db):
+    first = await add_facancy(db)
+    await db.update(first, status="shown")
+    raw_second = {
+        "id": 501, "slug": "pm-billing-cian-2", "title": "Product Manager (billing) в сервис для поиска недвижимости Циан",
+        "city": "Москва; Удаленно", "text": f"<p>В сервис для поиска недвижимости Циан ищут продакта.</p><p>{BILLING}</p>",
+        "created_at": datetime.now(UTC).isoformat(), "respond_button": {"link_url": "https://hh.ru/vacancy/2"},
+    }
+    card, d = facancy.to_vacancy(raw_second)
+    await db.upsert_card(card, [facancy.FEED], source=facancy.SOURCE, detail=d)
+    await pipeline(db).process_safely(await db.get(card["slug"]))
+    assert (await db.get(card["slug"])).stage != "duplicate"
 
 
 async def test_forced_vacancy_skips_duplicate_check(db):

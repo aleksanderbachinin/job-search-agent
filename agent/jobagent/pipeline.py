@@ -217,19 +217,26 @@ class Pipeline:
         return bool(company) and company_key(company) in await self.db.skipped_companies()
 
     async def duplicate_of(self, v: Vacancy, detail: dict) -> Vacancy | None:
-        """Разобранная копия этой вакансии из другого источника (Hirify и Facancy) за WINDOW_DAYS."""
-        if not detail.get("company"):
-            return None
+        """Разобранная копия этой вакансии за WINDOW_DAYS: из другого источника (Hirify и Facancy) или
+        та же вакансия под другим id Hirify. Две вакансии Facancy не сравниваем: id у неё свой на вакансию."""
         since = (datetime.now(UTC) - timedelta(days=dedup.WINDOW_DAYS)).isoformat(timespec="seconds")
         is_facancy = v.source == facancy.SOURCE
         mine = {**detail, "title": detail.get("title") or v.title}
-        for other in await self.db.processed_since(since, facancy.SOURCE, same_source=not is_facancy):
+        for other in await self.db.processed_since(since):
+            other_facancy = other.source == facancy.SOURCE
+            if other.slug == v.slug or (is_facancy and other_facancy):
+                continue
             # Копию отсеяли по снятому правилу (офис, вилка до 250 000): эту разбираем заново.
             if other.status == "rejected" and rules.retired_rejection(other.stage, other.reason):
                 continue
             theirs = {**(other.detail or {}), "title": (other.detail or {}).get("title") or other.title}
-            theirs.setdefault("company", other.company)
-            if dedup.is_duplicate(*((mine, theirs) if is_facancy else (theirs, mine))):
+            if not theirs.get("company"):
+                theirs["company"] = other.company
+            if is_facancy != other_facancy:
+                found = dedup.is_duplicate(*((mine, theirs) if is_facancy else (theirs, mine)))
+            else:
+                found = dedup.is_repost(mine, theirs)
+            if found:
                 return other
         return None
 
@@ -271,7 +278,7 @@ class Pipeline:
         if await self.company_skipped(company):
             await self.reject(v, "company", f"компания {company} пропущена как неинтересная")
             return None
-        # Та же вакансия из другого источника уже разобрана: вторая карточка не нужна.
+        # Та же вакансия уже разобрана (из другого источника или под другим id Hirify): вторая карточка не нужна.
         if other := await self.duplicate_of(v, detail):
             where = "Facancy" if other.source == facancy.SOURCE else "Hirify"
             await self.reject(v, "duplicate", f"дубль {other.slug} из {where} ({other.status}): {other.title}")

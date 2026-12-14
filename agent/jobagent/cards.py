@@ -260,7 +260,7 @@ STAGE_NAMES = {
     "score": "оценка ниже порога",
     "foreign": "иностранная команда",
     "gone": "удалена с Hirify",
-    "duplicate": "дубль из другого источника",
+    "duplicate": "дубль уже разобранной вакансии",
     **{code: f"стоп-фактор: {name}" for code, name in {**rules.STOP_FACTORS, **rules.RETIRED_STOP_FACTORS}.items()},
 }
 
