@@ -12,9 +12,9 @@ Slug у копий разный, поэтому сравниваем содер�
 На снимке 14.12 (1609 вакансий с текстом) добавлено:
 - исходное название Hirify (original_title) дословно совпадает с ролью Facancy у той же компании: все
   6 таких пар оказались дублями, хотя текст переписан до 0,20 (Tutu, Иви, Фитмост). Если в названии
-  одни общие слова («Middle Product Manager»), нужна ещё одинаковая вилка;
+  одни общие слова («Middle Product Manager», «Growth Product Manager»), нужна ещё одинаковая вилка;
 - текст совпадает от 0,8: одна вакансия, даже если компания записана по-разному («Хабр» и «Habr»,
-  «Магнит» и «Magnit Tech») или скрыта. Разные вакансии попадались ниже 0,7 (А101 и «Аврора», 0,64);
+  «Магнит» и «Magnit Tech») или скрыта. У разных компаний разные вакансии попадались ниже 0,7 (А101 и «Аврора», 0,64);
 - общая ссылка на отклик. Контакт Hirify приходит только после раскрытия, поэтому правило ловит лишь
   копию с Facancy, которая пришла после того, как владелец раскрыл контакт у вакансии Hirify.
 
@@ -48,6 +48,9 @@ GENERIC = {
     "cpo", "pm", "po", "продукт", "продукта", "продуктов", "продакт", "менеджер", "владелец", "руководитель",
     "старший", "ведущий", "главный", "директор", "по", "продукту",
 }
+# «Senior Growth Product Manager» бывает у двух разных ролей одной компании (Ruby Labs): при переписанном
+# тексте одного этого слова мало.
+BROAD = GENERIC | {"growth", "рост", "роста", "росту"}
 SHINGLE = 3
 
 WORD = re.compile(r"[a-zа-яё0-9]+")
@@ -190,7 +193,7 @@ def same_original_role(facancy_detail: dict[str, Any], hirify_detail: dict[str, 
     if not role or role != title_tokens(hirify_detail.get("original_title") or ""):
         return False
     salary = _salary(facancy_detail)
-    return bool(role - GENERIC) or (salary is not None and salary == _salary(hirify_detail))
+    return bool(role - BROAD) or (salary is not None and salary == _salary(hirify_detail))
 
 
 def _other_place(a: dict[str, Any], b: dict[str, Any]) -> bool:

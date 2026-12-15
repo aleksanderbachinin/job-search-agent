@@ -197,6 +197,14 @@ def test_generic_original_title_needs_same_salary():
     assert dedup.is_duplicate({**f, "salary": RUB_250}, {**h, "salary": {**RUB_250, "salary_in_usd": 3006}})
 
 
+def test_growth_alone_does_not_identify_the_role():
+    # Ruby Labs: две разные роли с исходным названием «Senior Growth Product Manager», текст 0,19.
+    f = fac_detail("Senior Growth Product Manager в компанию Ruby Labs", BILLING, company="Ruby Labs")
+    h = {**hir_detail("Senior Product Manager (Web Funnels)", REWRITTEN, company="Ruby Labs"), "original_title": "Senior Growth Product Manager"}
+    assert not dedup.is_duplicate(f, h)
+    assert dedup.is_duplicate({**f, "salary": RUB_250}, {**h, "salary": RUB_250})
+
+
 def test_same_original_title_with_unrelated_text_is_not_duplicate():
     f = fac_detail("Менеджер продукта (Монетизация) в онлайн-кинотеатр Иви", BILLING, company="Иви")
     h = {"title": "Менеджер продукта (Монетизация)", "original_title": "Менеджер продукта (Монетизация)", "company": "Иви", "description": ADS}
