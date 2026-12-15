@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 SCORE3_PER_DAY = 3
 RANDOM_PER_DAY = 3
 # Отсевы моделью и стоп-факторы. Правила по карточке детерминированы, их проверяют тесты.
-# Дубль из другого источника тоже: ошибочная склейка теряет вакансию молча.
+# Дубль тоже: ошибочная склейка теряет вакансию молча.
 RANDOM_STAGES = frozenset({"triage", "prefilter", "score", "duplicate", *rules.STOP_FACTORS})
 # Время дайджеста: 07:00 UTC = 10:00 МСК.
 DIGEST_HOUR_UTC = 7

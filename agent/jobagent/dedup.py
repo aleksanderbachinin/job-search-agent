@@ -1,24 +1,27 @@
-"""Дубли между источниками: одна вакансия из Hirify и с Facancy.
+"""Дубли: одна вакансия из Hirify и с Facancy или под двумя id Hirify.
 
-Slug у источников разный, поэтому сравниваем содержимое. Правило подобрано на снимке базы 02.12
-и 83 вакансиях Facancy за 20.11-02.12 (65 пар Facancy и Hirify с одной компанией, из них 7 дублей):
-- компания одна и та же (без регистра и кавычек);
+Slug у копий разный, поэтому сравниваем содержимое. Правило между источниками подобрано на снимке базы
+02.12 и 83 вакансиях Facancy за 20.11-02.12 (65 пар Facancy и Hirify с одной компанией, из них 7 дублей):
+- компания одна и та же (без регистра, кавычек и домена);
 - текст совпадает наполовину (Hirify переписывает названия: «Руководитель продуктового юнита» у
   него «Product Lead (Gig Economy)»), или название роли с Facancy целиком входит в название Hirify
   (или наоборот), в нём есть не только общие слова, и текст совпадает хотя бы на 0,3. У дублей текст совпадал на 0,32-0,65.
   У разных ролей одной компании общий блок о компании даёт до 0,27, а название не совпадает
   (Playerok B2C и B2B, Циан Billing и Anti-Fraud).
 
-На снимке 14.12 (1609 вакансий с текстом) добавлены правила, которым компания не нужна:
-- общая ссылка на отклик на конкретную вакансию (hh.ru/vacancy/140250040, hr.tutu.ru/vacancies/po):
-  4 таких пары, все дубли, хотя Hirify переписал текст (совпадение 0,21-0,51);
-- текст совпадает от 0,8: компания записана по-разному («Хабр» и «Habr», «Магнит» и «Magnit Tech»)
-  или скрыта. Все 13 таких пар оказались одной вакансией, а разные попадались ниже 0,7 (А101 и
-  «Аврора», 0,64).
-Две вакансии Hirify (одна вакансия под разными id) сравниваем строже: ссылка, текст от 0,8 или
-то же название у той же компании и текст от 0,5. У Hirify шаблоны одной компании совпадают сильнее
-(Tradebyte Ecosystem и Marketplace Connectors 0,61, Harbor Freight 0,79), поэтому правило между
-источниками внутри Hirify не годится.
+На снимке 14.12 (1609 вакансий с текстом) добавлено:
+- исходное название Hirify (original_title) дословно совпадает с ролью Facancy у той же компании: все
+  6 таких пар оказались дублями, хотя текст переписан до 0,20 (Tutu, Иви, Фитмост). Если в названии
+  одни общие слова («Middle Product Manager»), нужна ещё одинаковая вилка;
+- текст совпадает от 0,8: одна вакансия, даже если компания записана по-разному («Хабр» и «Habr»,
+  «Магнит» и «Magnit Tech») или скрыта. Разные вакансии попадались ниже 0,7 (А101 и «Аврора», 0,64);
+- общая ссылка на отклик. Контакт Hirify приходит только после раскрытия, поэтому правило ловит лишь
+  копию с Facancy, которая пришла после того, как владелец раскрыл контакт у вакансии Hirify.
+
+Две вакансии Hirify (is_repost) сравниваем строже: текст от 0,8 или то же название у той же компании и
+текст от 0,5. У Hirify шаблоны одной компании совпадают сильнее (Tradebyte Ecosystem и Marketplace
+Connectors 0,61, Harbor Freight 0,79). Роль в другом городе или стране копией не считаем: от места
+зависит вердикт (OpenAI Deployment Lead: Токио отсеян за язык, Абу-Даби оценивается).
 """
 
 from __future__ import annotations
@@ -26,13 +29,15 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 # Окно, в котором ищем копию: вакансию, перевыложенную через месяц, оцениваем заново.
 WINDOW_DAYS = 14
 TEXT_ALONE = 0.5
 # Почти тот же текст: одна вакансия при любом написании компании.
 SAME_TEXT = 0.8
+# Исходное название то же: текст только подтверждает, что вакансия не про другое.
+TEXT_SAME_ROLE = 0.15
 TEXT_WITH_TITLE = 0.3
 # Короткий текст («Ищем продакта, подробности по ссылке») целиком входит в любой длинный: не судим.
 MIN_SHINGLES = 30
@@ -52,6 +57,11 @@ LEGAL = re.compile(r"\b(ооо|оао|зао|пао|ао|llc|inc|ltd|gmbh)\b")
 DOMAIN = re.compile(r"\.(?:ru|com|io|ai|app|net|org|рф|tech|co|me|dev)\b")
 # Ссылки на людей и каналы: через них идут разные вакансии одного рекрутера.
 PERSON_HOSTS = {"linkedin.com", "lnkd.in", "t.me", "telegram.me", "wa.me", "vk.com", "instagram.com", "facebook.com"}
+# Метки перехода. Остальные параметры оставляем: в них бывает id вакансии (plata.careers/vacancy/details?id=…).
+TRACKING = {
+    "from", "ref", "referrer", "source", "src", "lipi", "trk", "gclid", "fbclid", "yclid", "ysclid",
+    "hhtmfrom", "hhtmfromlabel",
+}
 # Общая страница карьеры, а не вакансия: «/career/vacancies/».
 GENERIC_PATH = {
     "careers", "career", "jobs", "job", "vacancies", "vacancy", "vakansii", "openings", "open-positions",
@@ -71,21 +81,33 @@ def company_key(name: str | None) -> str:
     return " ".join(text.split())
 
 
+def _apply_link(value: str) -> str | None:
+    """Ключ ссылки на конкретную вакансию: без схемы, www, меток перехода и «/» в конце. None: ссылка на
+    человека, канал, общую страницу карьеры или не разбирается."""
+    value = value.strip()
+    try:
+        url = urlsplit(value if "://" in value else f"//{value}")
+        host = (url.hostname or "").removeprefix("www.")
+        params = parse_qsl(url.query)
+    except ValueError:  # «https://[ссылка]»: контакты пишут люди
+        return None
+    # spb.hh.ru и hh.ru: одна вакансия.
+    if host.endswith(".hh.ru"):
+        host = "hh.ru"
+    parts = [p for p in url.path.casefold().split("/") if p]
+    if any(host == h or host.endswith(f".{h}") for h in PERSON_HOSTS):
+        return None
+    if len(parts) < 2 or parts[-1] in GENERIC_PATH or (len(parts) == 2 and parts[0] in EMPLOYER_PATH):
+        return None
+    kept = sorted((k, v) for k, v in params if k.casefold() not in TRACKING and not k.casefold().startswith("utm_"))
+    return f"{host}/{'/'.join(parts)}" + (f"?{urlencode(kept)}" if kept else "")
+
+
 def apply_links(detail: dict[str, Any]) -> set[str]:
-    """Ссылки на отклик, ведущие на конкретную вакансию: без схемы, www, параметров и «/» в конце."""
-    out = set()
-    for contact in (detail.get("contact") or {}).get("contacts") or []:
-        if contact.get("type") != "url" or not contact.get("value"):
-            continue
-        url = urlsplit(str(contact["value"]).strip())
-        host = url.netloc.casefold().removeprefix("www.")
-        parts = [p for p in url.path.casefold().split("/") if p]
-        if host in PERSON_HOSTS or len(parts) < 2 or parts[-1] in GENERIC_PATH:
-            continue
-        if len(parts) == 2 and parts[0] in EMPLOYER_PATH:
-            continue
-        out.add(host + "/" + "/".join(parts))
-    return out
+    """Ссылки на отклик, ведущие на конкретную вакансию."""
+    contacts = (detail.get("contact") or {}).get("contacts") or []
+    links = (_apply_link(str(c["value"])) for c in contacts if c.get("type") == "url" and c.get("value"))
+    return {link for link in links if link}
 
 
 def same_link(a: dict[str, Any], b: dict[str, Any]) -> bool:
@@ -155,6 +177,35 @@ def _same_company(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return bool(key) and key == company_key(b.get("company"))
 
 
+def _salary(detail: dict[str, Any]) -> tuple[Any, Any, Any] | None:
+    salary = detail.get("salary") or {}
+    if not (salary.get("min") or salary.get("max")):
+        return None
+    return salary.get("currency"), salary.get("min"), salary.get("max")
+
+
+def same_original_role(facancy_detail: dict[str, Any], hirify_detail: dict[str, Any]) -> bool:
+    """Роль Facancy дословно совпадает с исходным названием Hirify (до того, как Hirify его переписал)."""
+    role = title_tokens(facancy_role(facancy_detail.get("title") or ""))
+    if not role or role != title_tokens(hirify_detail.get("original_title") or ""):
+        return False
+    salary = _salary(facancy_detail)
+    return bool(role - GENERIC) or (salary is not None and salary == _salary(hirify_detail))
+
+
+def _other_place(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Место указано у обеих вакансий, и общего нет. Города точнее регионов; нет городов: по регионам."""
+
+    def codes(detail: dict[str, Any], key: str) -> set[str]:
+        return {str(x.get("code") if isinstance(x, dict) else x).casefold() for x in detail.get(key) or []}
+
+    for key in ("cities", "regions"):
+        pa, pb = codes(a, key), codes(b, key)
+        if pa and pb:
+            return not pa & pb
+    return False
+
+
 def is_duplicate(facancy_detail: dict[str, Any], hirify_detail: dict[str, Any]) -> bool:
     """Одна вакансия с Facancy и из Hirify."""
     if same_link(facancy_detail, hirify_detail):
@@ -168,17 +219,17 @@ def is_duplicate(facancy_detail: dict[str, Any], hirify_detail: dict[str, Any]) 
         return False
     if sim >= TEXT_ALONE:
         return True
+    if sim >= TEXT_SAME_ROLE and same_original_role(facancy_detail, hirify_detail):
+        return True
     return sim >= TEXT_WITH_TITLE and title_contained(
         facancy_detail.get("title") or "", hirify_detail.get("title") or ""
     )
 
 
 def is_repost(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    """Одна вакансия под двумя id Hirify."""
-    if same_link(a, b):
-        return True
+    """Одна вакансия под двумя id Hirify. Ссылку не сравниваем: у новой вакансии контакт ещё не раскрыт."""
     sim = _similarity(a, b)
-    if sim is None:
+    if sim is None or _other_place(a, b):
         return False
     if sim >= SAME_TEXT:
         return True

@@ -134,14 +134,25 @@ def with_link(d, url):
 
 
 def test_same_apply_link_is_duplicate_even_when_text_differs():
-    # Фитмост: Hirify переписал текст (совпадение 0,21), но обе копии ведут на hh.ru/vacancy/140250040.
-    f = with_link(fac_detail("Middle Product Manager в сервис Фитмост", BILLING, company="Фитмост"), "https://hh.ru/vacancy/140250040")
-    h = with_link(hir_detail("Middle Product Manager (B2C)", ADS, company="Фитмост"), "https://www.hh.ru/vacancy/140250040/?utm_source=x")
+    # Рунити: название и текст переписаны, но обе копии ведут на hh.ru/vacancy/139838484.
+    f = with_link(fac_detail("Product owner сайта в интернет-провайдер Рунити", BILLING, company="Рунити"), "https://hh.ru/vacancy/139838484")
+    h = with_link(hir_detail("Product Owner (B2B SaaS)", ADS, company="Рунити"), "https://spb.hh.ru/vacancy/139838484/?utm_source=x&from=share")
     assert dedup.is_duplicate(f, h)
-    # Tutu: компания записана как «Tutu.ru» и «tutu», ссылка одна.
-    f = with_link(fac_detail("Старший менеджер по продукту в сервис Tutu.ru", BILLING, company="Tutu.ru"), "https://hr.tutu.ru/vacancies/po")
-    h = with_link(hir_detail("Старший менеджер по продукту (Кэп)", ADS, company="tutu"), "https://hr.tutu.ru/vacancies/po")
-    assert dedup.is_duplicate(f, h)
+
+
+def test_link_keeps_vacancy_id_from_query():
+    # plata.careers/vacancy/details?id=…: без параметра все роли Plata слились бы в одну.
+    def key(url):
+        return dedup.apply_links(with_link({}, url))
+
+    assert key("https://plata.careers/vacancy/details?id=1") != key("https://plata.careers/vacancy/details?id=2")
+    assert key("https://plata.careers/vacancy/details?id=1&utm_source=tg") == key("https://plata.careers/vacancy/details?id=1")
+
+
+@pytest.mark.parametrize("url", ["https://[ссылка]", "https://[ссылка]/vacancy/1", "", "   ", "mailto:hr@company.ru", "hh.ru"])
+def test_broken_link_is_skipped(url):
+    # urlsplit на «https://[ссылка]» бросает ValueError: одна такая карточка остановила бы всю очередь.
+    assert dedup.apply_links(with_link({}, url)) == set()
 
 
 @pytest.mark.parametrize(
@@ -149,6 +160,8 @@ def test_same_apply_link_is_duplicate_even_when_text_differs():
     [
         "https://www.linkedin.com/in/recruiter-name/",  # рекрутер ведёт много вакансий
         "https://t.me/hr_channel/15",
+        "https://ru.linkedin.com/in/recruiter-name",
+        "t.me/hr_channel/15",  # без схемы
         "https://hh.ru/employer/12345",  # страница компании, а не вакансии
         "https://company.ru/careers",
         "https://www.cian.ru/career/vacancies/",
@@ -157,6 +170,37 @@ def test_same_apply_link_is_duplicate_even_when_text_differs():
 def test_shared_generic_link_does_not_merge_different_roles(url):
     f = with_link(fac_detail("Unit Product Lead (Рекламная платформа) в сервис Циан", ADS), url)
     h = with_link(hir_detail("Product Manager (Billing)", BILLING), url)
+    assert not dedup.is_duplicate(f, h)
+
+
+# Текст переписан, общего мало (на реальных парах 0,20-0,29): пара предложений из BILLING и свои задачи.
+REWRITTEN = BILLING.split(", запускать")[0] + ". " + ADS
+RUB_250 = {"currency": "RUB", "min": None, "max": 250000}
+
+
+def test_rewritten_text_with_same_original_title_is_duplicate():
+    # Tutu 0,29 и Иви 0,20: Hirify переписал текст, но исходное название дословно то же.
+    f = fac_detail("Старший менеджер по продукту в центр путешествий (Кэп) в сервис Tutu.ru", BILLING, company="Tutu.ru")
+    h = hir_detail("Senior Product Manager (AI Travel)", REWRITTEN, company="tutu")
+    assert dedup.TEXT_SAME_ROLE <= dedup.text_similarity(f["description"], h["description"]) < dedup.TEXT_WITH_TITLE
+    assert not dedup.is_duplicate(f, h)
+    assert dedup.is_duplicate(f, {**h, "original_title": "Старший менеджер по продукту в центр путешествий (Кэп)"})
+
+
+def test_generic_original_title_needs_same_salary():
+    # Фитмост 0,21: «Middle Product Manager» само ничего не различает, но и вилка та же.
+    f = fac_detail("Middle Product Manager в сервис Фитмост", BILLING, company="Фитмост")
+    h = {**hir_detail("Middle Product Manager (B2C)", REWRITTEN, company="Фитмост"), "original_title": "Middle Product Manager"}
+    assert not dedup.is_duplicate(f, h)
+    assert not dedup.is_duplicate({**f, "salary": RUB_250}, h)
+    assert not dedup.is_duplicate({**f, "salary": RUB_250}, {**h, "salary": {**RUB_250, "max": 300000}})
+    assert dedup.is_duplicate({**f, "salary": RUB_250}, {**h, "salary": {**RUB_250, "salary_in_usd": 3006}})
+
+
+def test_same_original_title_with_unrelated_text_is_not_duplicate():
+    f = fac_detail("Менеджер продукта (Монетизация) в онлайн-кинотеатр Иви", BILLING, company="Иви")
+    h = {"title": "Менеджер продукта (Монетизация)", "original_title": "Менеджер продукта (Монетизация)", "company": "Иви", "description": ADS}
+    assert dedup.text_similarity(f["description"], h["description"]) < dedup.TEXT_SAME_ROLE
     assert not dedup.is_duplicate(f, h)
 
 
@@ -190,11 +234,27 @@ def test_hirify_roles_with_shared_template_are_not_merged(title_a, title_b):
     assert not dedup.is_repost(a, b)
 
 
-def test_hirify_same_link_is_duplicate():
-    # Uzum: две вакансии Hirify ведут на одну hh.ru/vacancy/139703266.
-    a = with_link(hir_detail("Продакт менеджер (AI Assistant)", BILLING, company="Uzum Market"), "https://hh.ru/vacancy/139703266")
-    b = with_link(hir_detail("Senior Product Manager (AI Assistant)", ADS, company="Uzum"), "https://hh.ru/vacancy/139703266")
-    assert dedup.is_repost(a, b)
+def place(d, cities=(), regions=()):
+    return {**d, "cities": list(cities), "regions": [{"code": r} for r in regions]}
+
+
+@pytest.mark.parametrize(
+    "where_a, where_b, same",
+    [
+        # OpenAI: Токио отсеян за язык, Абу-Даби надо оценить отдельно.
+        ((["tokyo"], ["japan"]), (["abu_dhabi"], ["united_arab_emirates"]), False),
+        (([], ["armenia"]), ([], ["georgia"]), False),
+        ((["yerevan"], ["armenia"]), ([], ["georgia"]), False),
+        ((["budapest"], ["europe", "hungary"]), (["budapest"], ["europe"]), True),
+        ((["moscow"], ["russia"]), (["moscow", "saint_petersburg"], ["russia"]), True),
+        (([], ["russia"]), ([], []), True),  # место не указано: судим по тексту
+    ],
+)
+@pytest.mark.parametrize("text_b", [BILLING, MIXED])
+def test_hirify_role_in_another_place_is_not_a_repost(where_a, where_b, same, text_b):
+    a = place(hir_detail("Deployment Lead (AI Alliances)", BILLING, company="OpenAI"), *where_a)
+    b = place(hir_detail("Deployment Lead (AI Alliances)", text_b, company="OpenAI"), *where_b)
+    assert dedup.is_repost(a, b) is same
 
 
 # --- в пайплайне ---
@@ -369,3 +429,29 @@ async def test_stale_copy_does_not_count(db):
     slug = await add_facancy(db)
     await pipeline(db).process_safely(await db.get(slug))
     assert (await db.get(slug)).stage != "duplicate"
+
+
+async def test_rewritten_hirify_copy_is_duplicate_without_revealed_contact(db):
+    # Контакт Hirify появляется только после раскрытия, поэтому новая вакансия приходит без ссылки.
+    slug = await add_facancy(db)
+    await db.update(slug, status="shown")
+    await db.upsert_card(CARD, [{"id": 1, "name": "PM remote"}], source="webhook")
+    d = detail(company="Циан", title="PM (Payments)", original_title="Product Manager (billing)", description=REWRITTEN)
+    assert not d.get("contact")
+    await pipeline(db, hirify_detail=d).process_safely(await db.next_queued())
+    assert (await db.get(CARD["slug"])).stage == "duplicate"
+
+
+async def test_facancy_copy_is_found_by_link_revealed_earlier(db):
+    h = with_link(hir_detail("Unit Lead", ADS), "https://hh.ru/vacancy/1")
+    await add_hirify(db, status="applied", d=h)
+    slug = await add_facancy(db)
+    await pipeline(db).process_safely(await db.get(slug))
+    assert (await db.get(slug)).stage == "duplicate"
+
+
+async def test_broken_link_of_shown_vacancy_does_not_stop_the_queue(db):
+    await add_hirify(db, status="shown", d=with_link(hir_detail("Unit Lead", ADS), "https://[ссылка]"))
+    slug = await add_facancy(db)
+    await pipeline(db).process_safely(await db.get(slug))
+    assert (await db.get(slug)).status == "shown"
