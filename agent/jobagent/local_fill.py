@@ -855,19 +855,23 @@ async def _open_framed(page: Any) -> bool:
 
 
 async def _open_form(page: Any, url: str) -> tuple[Any, _Scan, str | None]:
-    """Страница с формой, её поля и итог, если формы нет: no_form, blocked или submitted."""
+    """Страница с формой, её поля и итог, если формы нет: no_form, blocked или submitted.
+
+    На площадке вакансий владелец залогинен, и «Откликнуться» там отправляет отклик в один клик, а поле
+    файла может сразу загрузить резюме. Поэтому на площадке ни полей, ни кнопок: только переход по ссылке
+    на форму компании или её ATS. Адрес страницы проверяется и после каждого перехода (редирект, новое окно)."""
     await page.goto(url, wait_until="domcontentloaded", timeout=45000)
     scan = await _scan_waiting(page)
     if scan.password:
         return page, scan, "blocked"
-    if scan.has_form:
+    if scan.has_form and not _is_board(page.url):
         return page, scan, None
 
     if await _open_framed(page):
         scan = await _scan_waiting(page)
         if scan.password:
             return page, scan, "blocked"
-        if scan.has_form:
+        if scan.has_form and not _is_board(page.url):
             return page, scan, None
 
     candidates = await page.main_frame.evaluate(_CANDIDATES_JS)
@@ -877,7 +881,7 @@ async def _open_form(page: Any, url: str) -> tuple[Any, _Scan, str | None]:
     if target["tag"] == "a" and (target.get("href") or "").startswith("http") and "#" not in target["href"]:
         await page.goto(target["href"], wait_until="domcontentloaded", timeout=45000)
     else:
-        if is_submit_like(target, opening=True):
+        if is_submit_like(target, opening=True) or _is_board(page.url):
             return page, scan, "no_form"
         before = len(page.context.pages)
         await page.locator(f'[data-lf-apply="{target["id"]}"]').first.click(timeout=8000)
@@ -887,11 +891,13 @@ async def _open_form(page: Any, url: str) -> tuple[Any, _Scan, str | None]:
     scan = await _scan_waiting(page)
     if _SUBMITTED_TEXT.search(scan.text):
         return page, scan, "submitted"
+    if _is_board(page.url):  # ссылка или кнопка компании увела на площадку
+        return page, scan, "no_form"
     if not scan.has_form and not scan.password and await _open_framed(page):  # Comeet: форма во фрейме после нажатия
         scan = await _scan_waiting(page)
     if scan.password:
         return page, scan, "blocked"
-    return page, scan, None if scan.has_form else "no_form"
+    return page, scan, None if scan.has_form and not _is_board(page.url) else "no_form"
 
 
 def owner_items(fields: list[Field], plan: dict[str, Decision]) -> list[str]:

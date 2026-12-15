@@ -13,6 +13,9 @@ API не выставлен наружу: Caddy пропускает тольк�
 Mac ходит к нему через SSH-туннель, вдобавок каждый запрос несёт токен CHROME_WORKER_TOKEN.
 
 Вакансии hh.ru кнопку не получают: там владелец откликается сам, через hh (нужно выключать VPN).
+У остальных кнопка остаётся и после раскрытия контакта: по контакту владелец решает, как откликаться. Если
+формы компании в контакте нет, Chrome открывает ссылку контакта или страницу вакансии и ищет на ней ссылку на
+форму компании; на самой площадке вакансий воркер ничего не нажимает.
 """
 
 from __future__ import annotations
@@ -47,6 +50,7 @@ JOB_BOARDS = re.compile(
     r"|trudvsem\.ru|geekjob\.ru|dreamjob\.ru|djinni\.co|indeed\.com|glassdoor\.com|wellfound\.com|t\.me|telegram\.me)$",
     re.IGNORECASE,
 )
+TELEGRAM_HOST = re.compile(r"(^|\.)(t\.me|telegram\.me)$", re.IGNORECASE)
 
 # Статусы, которые сообщает Mac. filled и failed: итог, о нём пишем в бот. requeue: вернуть запрос в
 # очередь (лимит подписки, Mac уснул посреди работы).
@@ -98,14 +102,24 @@ def apply_url(v: Vacancy) -> str | None:
     return None
 
 
-def can_offer(v: Vacancy) -> bool:
-    """Показывать ли кнопку. Контакт Hirify может быть ещё не раскрыт: тогда кнопка есть, а ссылку
-    проверит нажатие. Кнопки нет у hh и у вакансий, где контакт раскрыт, но формы в нём нет."""
+def chrome_url(v: Vacancy) -> str | None:
+    """Куда вести Chrome. Форма компании из контакта; без неё первая ссылка контакта, кроме Telegram
+    (площадка вакансий, пост LinkedIn), иначе страница вакансии. С площадки воркер только переходит по
+    ссылке на форму компании, кнопки там не нажимает. None: вакансия с hh, туда владелец откликается сам."""
     if is_hh_vacancy(v):
-        return False
-    if (v.detail or {}).get("contact") is None:
-        return True
-    return apply_url(v) is not None
+        return None
+    if url := apply_url(v):
+        return url
+    for url in http_contacts(v.detail):
+        if not TELEGRAM_HOST.search(urlparse(url).hostname or ""):
+            return url
+    return vacancy_url(v.slug, v.detail)
+
+
+def can_offer(v: Vacancy) -> bool:
+    """Показывать ли кнопку: у всех, кроме hh, и до раскрытия контакта, и после. Без формы компании в
+    контакте владелец решает сам, вести ли туда Chrome (см. chrome_url)."""
+    return not is_hh_vacancy(v)
 
 
 def vacancy_payload(v: Vacancy) -> dict[str, Any]:
@@ -214,7 +228,7 @@ def chrome_router(db: Database, token: str, notify: Notify, info: Info | None = 
                     "files": {name: base64.b64encode(data).decode("ascii") for name, data in files.items()},
                 },
                 "vacancy": vacancy_payload(v),
-                "url": apply_url(v) or vacancy_url(v.slug, v.detail),
+                "url": chrome_url(v) or vacancy_url(v.slug, v.detail),
             }
         return {"package": None}
 

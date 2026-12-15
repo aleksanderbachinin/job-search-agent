@@ -377,6 +377,83 @@ async def test_opens_form_by_button_once_and_ignores_social_apply(page, tmp_path
     assert "linkedin.com" not in page.url
 
 
+async def test_on_job_board_page_apply_button_is_not_pressed(page, tmp_path):
+    # Владелец повёл Chrome на площадку вакансий: там «Откликнуться» отправляет отклик в один клик.
+    html = (FIXTURES / "apply_button.html").read_text(encoding="utf-8")
+    await page.route("https://getmatch.ru/**", lambda route: route.fulfill(body=html, content_type="text/html"))
+    res = await lf.fill_page(
+        page, "https://getmatch.ru/vacancies/5", profile=PROFILE, pdf=package(tmp_path),
+        letter="Dear team", vacancy={"title": "PM", "company": "Acme"}, llm=FakeLLM(),
+    )
+    assert res["outcome"] == "no_form"
+    assert await page.evaluate("window.opened") is None and await page.evaluate("window.submitted") is None
+
+
+SIMPLE_FORM = """<!doctype html><html><body><h1>PM</h1>
+<form onsubmit="window.submitted = true; return false;">
+<label for="name">Full name</label><input id="name" name="name">
+<label for="mail">E-mail</label><input id="mail" name="mail">
+<label for="cv">Resume</label><input id="cv" type="file" onchange="window.uploaded = true">
+<button type="submit">Откликнуться</button></form></body></html>"""
+
+
+async def serve(page, routes):
+    """Страницы по адресам. Остальные адреса закрыты: тест не ходит в сеть."""
+    def handler_for(body):
+        async def handler(route):
+            await route.fulfill(body=body, content_type="text/html")
+        return handler
+
+    async def closed(route):
+        await route.abort()
+
+    await page.route("**/*", closed)  # последний подходящий маршрут важнее: страницы ниже его перекрывают
+
+    for url, body in routes.items():
+        await page.route(url, handler_for(body))
+
+
+async def test_form_on_job_board_page_is_not_filled(page, tmp_path):
+    # Форма прямо на площадке: владелец там залогинен, поле файла может сразу загрузить резюме.
+    await serve(page, {"https://getmatch.ru/vacancies/5": SIMPLE_FORM})
+    res = await lf.fill_page(
+        page, "https://getmatch.ru/vacancies/5", profile=PROFILE, pdf=package(tmp_path),
+        letter="Dear team", vacancy={"title": "PM", "company": "Acme"}, llm=FakeLLM(),
+    )
+    assert res["outcome"] == "no_form"
+    assert await page.locator("#name").input_value() == "" and await page.evaluate("window.uploaded") is None
+
+
+async def test_company_link_redirecting_to_job_board_is_not_filled(page, tmp_path):
+    await serve(page, {
+        "https://acme.example/jobs/1": '<h1>PM</h1><a href="https://go.example/apply">Apply now</a>',
+        # Редирект скриптом: запрос после 302 Playwright не перехватывает, он ушёл бы на настоящий сайт.
+        "https://go.example/apply": '<script>location.replace("https://career.habr.com/vacancies/4")</script>',
+        "https://career.habr.com/vacancies/4": SIMPLE_FORM,
+    })
+    res = await lf.fill_page(
+        page, "https://acme.example/jobs/1", profile=PROFILE, pdf=package(tmp_path),
+        letter="Dear team", vacancy={"title": "PM", "company": "Acme"}, llm=FakeLLM(),
+    )
+    assert res["outcome"] == "no_form" and "career.habr.com" in page.url
+    assert await page.locator("#name").input_value() == "" and await page.evaluate("window.uploaded") is None
+
+
+async def test_job_board_link_to_company_ats_is_followed_and_filled(page, tmp_path):
+    await serve(page, {
+        "https://getmatch.ru/vacancies/5": '<h1>PM</h1><a href="https://jobs.lever.co/acme/1/apply">Apply on company site</a>'
+                                           '<button onclick="window.opened = 1">Откликнуться</button>',
+        "https://jobs.lever.co/acme/1/apply": SIMPLE_FORM,
+    })
+    res = await lf.fill_page(
+        page, "https://getmatch.ru/vacancies/5", profile=PROFILE, pdf=package(tmp_path),
+        letter="Dear team", vacancy={"title": "PM", "company": "Acme"}, llm=FakeLLM(),
+    )
+    assert res["outcome"] == "filled" and page.url.startswith("https://jobs.lever.co/")
+    assert await page.locator("#name").input_value() == "Alexander Bachinin"
+    assert await page.evaluate("window.submitted") is None
+
+
 async def test_login_page_is_blocked_and_nothing_is_typed(page, tmp_path):
     pdf = package(tmp_path)
     res = await lf.fill_page(

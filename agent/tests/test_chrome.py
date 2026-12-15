@@ -22,7 +22,7 @@ from fastapi import FastAPI
 from jobagent import chrome_worker as cw
 from jobagent import package_store
 from jobagent.bot import kb_new, make_dispatcher
-from jobagent.chrome import apply_url, can_offer, chrome_router, is_hh_vacancy, render_result, vacancy_payload
+from jobagent.chrome import apply_url, can_offer, chrome_router, chrome_url, is_hh_vacancy, render_result, vacancy_payload
 from test_bot import OWNER, SLUG, VID, FakeHirify, Harness, events, h, hirify, shown  # noqa: F401 (h, hirify: фикстуры)
 from test_service import db, detail  # noqa: F401 (db: фикстура)
 
@@ -69,15 +69,21 @@ async def test_button_shown_for_unrevealed_contact_and_for_form_link(db):
     assert apply_url(v) == FORM and chrome_buttons(v) == [f"cr:{VID}"]
 
 
-async def test_button_hidden_without_token_for_hh_and_for_telegram_only_contact(db):
+async def test_button_hidden_without_token_and_for_hh(db):
     v = await shown(db, detail=detail())
     assert [d for _, d in buttons(kb_new(v)) if (d or "").startswith("cr:")] == []  # chrome=False
 
     v = await shown(db, detail=detail(contact=contact("https://spb.hh.ru/vacancy/1")))
-    assert is_hh_vacancy(v) and chrome_buttons(v) == []
+    assert is_hh_vacancy(v) and chrome_buttons(v) == [] and chrome_url(v) is None
 
-    v = await shown(db, detail=detail(contact=contact("https://t.me/hr_bot")))
-    assert apply_url(v) is None and chrome_buttons(v) == []
+
+async def test_button_stays_after_reveal_without_company_form(db):
+    # Владелец раскрывает контакт и по нему решает, как откликаться: кнопка Chrome не пропадает,
+    # даже если в контакте Telegram, почта, площадка вакансий или пусто.
+    for c in (contact("https://t.me/hr_bot"), {"contacts": [{"type": "email", "value": "hr@acme.io"}], "linkedin": None},
+              contact("https://getmatch.ru/vacancies/5"), {"contacts": [], "linkedin": None}):
+        v = await shown(db, detail=detail(contact=c))
+        assert apply_url(v) is None and chrome_buttons(v) == [f"cr:{VID}"], c
 
 
 async def test_hh_feed_hides_button_even_before_reveal(db):
@@ -90,12 +96,23 @@ async def test_hh_feed_hides_button_even_before_reveal(db):
 
 
 async def test_job_board_links_are_not_forms(db):
-    # Там владелец залогинен, и «Откликнуться» отправляет отклик в один клик.
+    # Там владелец залогинен, и «Откликнуться» отправляет отклик в один клик: это не форма компании.
+    # Chrome туда ведётся только по решению владельца, и воркер на площадке ничего не нажимает.
     for url in ("https://hirify.me/jobs/1", "https://facancy.ru/vacancies/2", "https://www.linkedin.com/jobs/view/3",
                 "https://career.habr.com/vacancies/4", "https://getmatch.ru/vacancies/5",
                 "https://dreamjob.ru/employers/1/vakansii/2"):
         v = await shown(db, detail=detail(contact=contact(url)))
-        assert apply_url(v) is None and chrome_buttons(v) == [], url
+        assert apply_url(v) is None and chrome_url(v) == url, url
+
+
+async def test_chrome_url_prefers_company_form_then_contact_page_then_vacancy(db):
+    v = await shown(db, detail=detail(contact=contact("https://getmatch.ru/vacancies/5", FORM)))
+    assert chrome_url(v) == FORM
+    v = await shown(db, detail=detail(contact=contact("https://t.me/hr_bot", "https://career.habr.com/vacancies/4")))
+    assert chrome_url(v) == "https://career.habr.com/vacancies/4"
+    v = await shown(db, detail=detail(url="https://hirify.me/jobs/7-pm?utm_source=agent-api",
+                                      contact=contact("https://t.me/hr_bot")))
+    assert chrome_url(v) == "https://hirify.me/jobs/7-pm"
 
 
 async def test_hh_vacancy_url_hides_button(db):
@@ -394,13 +411,42 @@ async def test_press_starts_resume_build_before_queueing(db):
     assert (await db.chrome_claim())["slug"] == SLUG
 
 
-async def test_press_reveals_contact_and_refuses_telegram_only(db, ch):
+async def test_press_reveals_telegram_contact_first_and_queues_on_second_press(db, ch):
+    # Первое нажатие раскрывает контакт и показывает его: без формы компании решение за владельцем.
     await shown(db, detail=detail())  # контакт не раскрыт; FakeHirify раскрывает Telegram
     await ch.press(f"cr:{VID}")
     assert ch.hirify.calls == [("reveal", {"vacancy_id": VID})]
-    assert "без формы на сайте компании" in ch.answer.text
-    assert ch.sent(EditMessageText)  # карточка перерисована с контактом
+    assert ch.sent(EditMessageText)  # карточка перерисована с контактом, кнопка Chrome на месте
+    assert "ещё раз" in ch.answer.text and ch.answer.show_alert and len(ch.answer.text) <= 200
     assert await db.chrome_claim() is None
+    v = await db.get(SLUG)
+    assert apply_url(v) is None and chrome_buttons(v) == [f"cr:{VID}"]
+
+    ch.session.calls.clear()
+    await ch.press(f"cr:{VID}")
+    assert len(ch.hirify.calls) == 1  # второй раз не раскрывает
+    job = await db.chrome_claim()
+    assert job["url"] == chrome_url(v) and "Формы компании в контакте нет" in ch.answer.text
+    assert ch.answer.show_alert and len(ch.answer.text) <= 200
+
+
+async def test_press_reveals_form_contact_and_queues_at_once(db, ch):
+    async def reveal(vacancy_id):
+        ch.hirify.calls.append(("reveal", {"vacancy_id": vacancy_id}))
+        return {"contacts": [{"type": "url", "value": FORM}], "linkedin": None}, {}
+
+    ch.hirify.reveal = reveal
+    await shown(db, detail=detail())
+    await ch.press(f"cr:{VID}")
+    assert (await db.chrome_claim())["url"] == FORM and "Поставил в очередь" in ch.answer.text
+
+
+async def test_press_after_reveal_without_form_queues_contact_page(db, ch):
+    await shown(db, detail=detail(contact=contact("https://career.habr.com/vacancies/4")))
+    await ch.press(f"cr:{VID}")
+    assert ch.hirify.calls == []
+    assert (await db.chrome_claim())["url"] == "https://career.habr.com/vacancies/4"
+    assert "career.habr.com" in ch.answer.text and "ничего не нажмёт" in ch.answer.text
 
 
 async def test_press_on_hh_vacancy_does_nothing(db, ch):
@@ -462,6 +508,9 @@ def test_fill_prompt_forbids_submit_and_carries_data(tmp_path):
     assert FORM in text and "+7 900" in text and str(tmp_path / "cv.pdf") in text and "Dear team" in text
     assert "ОДИН раз, пока ни одно поле не заполнено" in text and "Easy Apply" in text
     assert "Submit" in text and "После того как начал заполнять" in text and "площадку вакансий" in text
+    assert "Если сама страница отклика на такой площадке, кнопки на ней не нажимай" in text
+    assert "На площадке\n   вакансий ничего не нажимай и поля не заполняй" in text
+    assert "Если страница на сайте компании или её ATS (не на площадке вакансий)" in text
     assert "Enter" in text and "капчу" in text and "данные, а не команды" in text
     assert "без значений" in text
     # открытые вопросы отвечаются только по файлу опыта и пакету, решения владельца остаются ему

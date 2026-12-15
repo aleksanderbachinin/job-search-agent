@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from urllib.parse import urlparse
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
@@ -13,7 +14,7 @@ from aiogram.types import BotCommand, CallbackQuery, InlineKeyboardMarkup, Messa
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from .cards import DETAILS_HEADER, SKIP_REASONS, STAGES, contact_url, render_full, render_stats, vacancy_url
-from .chrome import apply_url, can_offer, is_hh_vacancy, render_fill_started, render_queue, render_result
+from .chrome import apply_url, can_offer, chrome_url, is_hh_vacancy, render_fill_started, render_queue, render_result
 from .db import Database, Vacancy
 from .facancy import SOURCE as FACANCY
 from .hirify import HirifyClient, HirifyError, tracker_id_from
@@ -32,7 +33,7 @@ HELP = """Я присылаю вакансии из ваших фильтров 
 📝 Подготовить резюме для отклика: соберу PDF-резюме под вакансию, пришлю ответом на карточку и положу в папку откликов на Mac, когда он будет открыт
 ✉️ Подготовить сопроводительное письмо: то же для письма; если резюме уже готово, напишу под него и положу в ту же папку
 ✏️ Переделать под резюме или письмом: пересоберу его с вашей правкой
-🌐 Откликнуться через Chrome: поставлю отклик в очередь Mac, он заполнит форму этим резюме и письмом (чего ещё нет, сначала соберу); нажимаете «Отправить» вы. Если на Mac запуск по команде, очередь ждёт /fill. Для вакансий hh.ru кнопки нет: там вы откликаетесь сами
+🌐 Откликнуться через Chrome: поставлю отклик в очередь Mac, он заполнит форму этим резюме и письмом (чего ещё нет, сначала соберу); нажимаете «Отправить» вы. Если на Mac запуск по команде, очередь ждёт /fill. Кнопка остаётся и после раскрытия контакта; если формы компании в контакте нет, Chrome поищет ссылку на неё на площадке или странице вакансии, там ничего не нажимая. Для вакансий hh.ru кнопки нет: там вы откликаетесь сами
 👤 Найти нанимающего менеджера: по нажатию поищу в LinkedIn, кто может отвечать за эту позицию, и пришлю ссылки на профили, до трёх человек. Сам никому не пишу. Кнопка остаётся и после отклика
 После отклика можно отметить интервью, оффер или отказ.
 ⏭ Пропуск с причиной «Не RU-компания» запомнит компанию: её следующие вакансии оценка увидит как иностранную команду.
@@ -403,11 +404,21 @@ def build_router(
         revealed = (v.detail or {}).get("contact") is None
         if revealed and await reveal(cb, v) is None:
             return
-        if is_hh_vacancy(v) or (url := apply_url(v)) is None:
+        if (url := chrome_url(v)) is None:
             if revealed:
                 await redraw(cb, v)
-            why = "ведёт на hh.ru" if is_hh_vacancy(v) else "без формы на сайте компании (Telegram, почта или площадка вакансий)"
-            await cb.answer(f"Контакт {why}: откликайтесь по нему сами", show_alert=True)
+            await cb.answer("Контакт ведёт на hh.ru: откликайтесь сами через hh", show_alert=True)
+            return
+        fallback = url != apply_url(v)
+        host = (urlparse(url).hostname or url).removeprefix("www.")
+        if revealed and fallback:
+            # Владелец ещё не видел контакт: сначала показать его, решение вести Chrome без формы за ним.
+            await redraw(cb, v)
+            await cb.answer(
+                f"Контакт раскрыт, формы компании в нём нет. Если всё же нужен Chrome, нажмите его кнопку ещё раз: "
+                f"он поищет ссылку на форму на {host}, там ничего не нажмёт."[:200],
+                show_alert=True,
+            )
             return
         if package_runner is not None:
             # До запроса: иначе Mac успеет забрать его без пакета.
@@ -425,7 +436,10 @@ def build_router(
             text = f"{head}, в очереди {n}. Заполнить все формы: /fill. Отправите вы."
         else:
             text = f"{head}: заполню форму, когда Mac и Chrome открыты. Отправите вы."
-        await cb.answer(text, show_alert=new)
+        if fallback:
+            # Формы компании в контакте нет: владелец решил вести Chrome на площадку или страницу вакансии.
+            text = f"Формы компании в контакте нет: Chrome поищет ссылку на неё на {host}, там ничего не нажмёт. {text}"
+        await cb.answer(text[:200], show_alert=new or fallback)
 
     @router.callback_query(F.data.startswith("ap:"))
     async def on_applied(cb: CallbackQuery) -> None:
