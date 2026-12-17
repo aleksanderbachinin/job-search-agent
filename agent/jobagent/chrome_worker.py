@@ -70,6 +70,10 @@ OMLX_RETRY_SEC = 10 * 60  # как часто пробуем сами запус
 BUILD_AFTER_SLEEP_SEC = 120
 FILL_AFTER_SLEEP_SEC = 180
 LOGIN_RETRY_SEC = 10 * 60
+NO_PACKAGE_NOTE = (
+    "Сервер не собрал резюме и письмо, а Claude Code на Mac не вошёл в подписку. "
+    "Нажмите 🌐 ещё раз: сервер соберёт их заново"
+)
 BUSY_RETRY_SEC = 5 * 60
 SAVE_ATTEMPTS = 3  # столько раз пробуем сохранить пакет, потом пишем в бот
 TUNNEL_UP_SEC = 20
@@ -366,7 +370,10 @@ def short_note(result: dict[str, Any]) -> str:
         return FAILED_PREFIX.get(result.get("outcome"), FAILED_PREFIX["no_form"]).strip()
     left = [str(x).split(":")[0].strip() for x in result.get("left_for_owner") or []]
     left = [x for x in left if x and not _SUBMIT_ITEM.search(x)]
-    return "Осталось: " + ", ".join(left) + "." if left else "Всё заполнено."
+    note = "Осталось: " + ", ".join(left) + "." if left else "Всё заполнено."
+    if foreign := result.get("wrong_language"):
+        note += "\n⚠️ Ответ не на языке вопроса, перепишите перед отправкой: " + ", ".join(map(str, foreign)) + "."
+    return note
 
 
 FAILED_PREFIX = {
@@ -817,6 +824,16 @@ class Worker:
             text = None if self.warned else f"Локальная модель не отвечает ({e}): запустите oMLX, запрос подождёт"
             self.warned = True
             await self.report(job["id"], "requeue", text, counted=False)
+            return
+        except ClaudeCodeLoginError as e:
+            if self.cfg.fill_engine != "local":
+                log.warning("Запрос %s ждёт: %s", job["id"], e)
+                await self.report(job["id"], "requeue", self.pause(e), counted=False)
+                return
+            # Форму заполняет локальная модель, Claude нужен только для запасной сборки пакета. Ждать входа
+            # нельзя: сервер отдаёт самый старый запрос, и за ним встали бы отклики с готовыми пакетами.
+            log.warning("Запрос %s без пакета: %s", job["id"], e)
+            await self.report(job["id"], "failed", NO_PACKAGE_NOTE)
             return
         except ClaudeCodeLimitError as e:
             log.warning("Запрос %s ждёт: %s", job["id"], e)

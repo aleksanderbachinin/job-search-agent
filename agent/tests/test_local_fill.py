@@ -483,3 +483,74 @@ async def test_greenhouse_dropdowns_and_question_with_description(page, tmp_path
     (q,) = llm.questions
     assert "prototype or working artifact" in q["question"]  # описание вопроса дошло до модели
     assert res["left_for_owner"] == []
+
+
+async def test_chrome_without_windows_gets_a_new_one(tmp_path, monkeypatch):
+    """Окна закрыты, а Chrome работает: без новой вкладки подключение падает на setDownloadBehavior."""
+    opened, windows = [], [False]
+
+    def popen(cmd, **kw):
+        opened.append(cmd)
+        windows[0] = True
+
+    monkeypatch.setattr(lf, "_cdp_alive", lambda port: True)
+    monkeypatch.setattr(lf, "_has_window", lambda port: windows[0])
+    monkeypatch.setattr(lf.subprocess, "Popen", popen)
+    s = lf.LocalSettings(profile_dir=tmp_path / "chrome")
+    await lf.ensure_chrome(s)
+    assert len(opened) == 1 and f"--user-data-dir={tmp_path / 'chrome'}" in opened[0]
+    await lf.ensure_chrome(s)
+    assert len(opened) == 1  # окно уже есть
+
+
+class ScriptedLLM:
+    """Ответы по шагам: answers и translate, запоминает промпты."""
+
+    def __init__(self, answer, translated=""):
+        self.out = {"answers": {"answers": [{"id": "q", "answer": answer}]}, "translate": {"text": translated}}
+        self.prompts = {}
+
+    async def json(self, task, prompt, schema, max_tokens=1500):
+        self.prompts[task] = prompt
+        return self.out[task]
+
+
+SOURCES = {"resume": "GPT Scrambler: activation 81%, renewal 43% to 57%.", "letter": "", "map": ""}
+
+
+async def answer(llm, label):
+    f = lf.Field(id="q", kind="textarea", label=label)
+    return await lf._llm_answers(llm, [f], SOURCES, {}, {"title": "PM", "company": "Twinby"})
+
+
+async def test_russian_question_names_its_language_and_needs_no_translation():
+    llm = ScriptedLLM("В GPT Scrambler активация достигла 81%.")
+    out, _, warnings, foreign = await answer(llm, "Расскажи о своем опыте")
+    assert out == {"q": "В GPT Scrambler активация достигла 81%."} and not warnings and not foreign
+    assert '"language": "Russian"' in llm.prompts["answers"] and "translate" not in llm.prompts
+
+
+async def test_answer_in_resume_language_is_translated_without_new_numbers():
+    llm = ScriptedLLM("At GPT Scrambler I grew activation to 81%.",
+                      "В GPT Scrambler я поднял активацию до 81%. Выручка выросла в 5 раз.")
+    out, _, warnings, foreign = await answer(llm, "О себе")  # короткий вопрос кириллицей тоже проверяется
+    assert out == {"q": "В GPT Scrambler я поднял активацию до 81%."} and not warnings and not foreign
+
+
+async def test_failed_translation_keeps_answer_and_warns():
+    llm = ScriptedLLM("At GPT Scrambler I grew activation to 81%.", "I grew activation to 81%.")
+    out, _, warnings, foreign = await answer(llm, "Расскажи о своем опыте")
+    assert out == {"q": "At GPT Scrambler I grew activation to 81%."}
+    assert foreign == ["Расскажи о своем опыте"] and "не на языке вопроса" in warnings[0]
+
+
+def test_short_latin_label_says_nothing_about_language():
+    assert not lf.wrong_language("Summary", "Занимаюсь ростом продуктов.")
+    assert lf.wrong_language("Why do you want to join us?", "Занимаюсь ростом продуктов.")
+
+
+def test_numbers_match_across_russian_and_english_notation():
+    assert lf.unsupported_numbers("Конверсия с 1,5% до 2,5%, 1 000+ MAU, $18K", "from 1.5% to 2.5%, 1,000+ MAU, $18K") == []
+    assert lf.unsupported_numbers("From 1.5% to 2.5%, 1,000 MAU", "с 1,5% до 2,5%, 1\u00a0000+ MAU") == []
+    assert lf.unsupported_numbers("15% и 10 000", "1,5% и 1 000") == ["15%", "10 000"]
+    assert lf.unsupported_numbers("В 2024 500 клиентов", "2024, 500") == []

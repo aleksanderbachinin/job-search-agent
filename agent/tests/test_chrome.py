@@ -1129,6 +1129,11 @@ def test_short_note_skips_submit_item_and_handles_nothing_left():
     assert cw.short_note({"outcome": "blocked", "note": "long text"}) == "Нужен вход или капча."
 
 
+def test_short_note_warns_about_answer_in_wrong_language():
+    note = cw.short_note({"outcome": "filled", "left_for_owner": [], "wrong_language": ["Расскажи о своем опыте"]})
+    assert note.startswith("Всё заполнено.\n⚠️") and "Расскажи о своем опыте" in note
+
+
 def test_avito_form_opens_frame_address_directly():
     # Форма Авито во фрейме с careers.avito.ru: на странице career.avito.com поле файла агенту не видно.
     uid = "d3eb6cec-008d-4fa7-9ca4-cf24b3793030"
@@ -1225,6 +1230,22 @@ async def test_local_model_down_waits_without_spending_tries(tmp_path, monkeypat
     assert await w.run_once()
     assert reports[-1]["status"] == "requeue" and reports[-1].get("counted") is False
     assert "oMLX" in reports[-1]["note"] and w.paused_until > time.time()
+
+
+async def test_local_engine_without_claude_login_does_not_hold_the_queue(tmp_path, monkeypatch):
+    async def ready(self):
+        return True
+
+    async def no_login(self, job, vacancy, kind):
+        raise cw.ClaudeCodeLoginError("Please log in")
+
+    monkeypatch.setattr(cw.Worker, "local_ready", ready)
+    monkeypatch.setattr(FakeWorker, "build_package", no_login)
+    reports = []
+    w = local_worker(tmp_path, reports, result=FILLED)
+    assert await w.run_once()
+    assert reports[-1]["status"] == "failed" and "🌐" in reports[-1]["note"]
+    assert w.paused_until <= time.time()  # следующий отклик с готовым пакетом не ждёт
 
 
 async def test_local_engine_not_ready_takes_no_jobs(tmp_path, monkeypatch):
