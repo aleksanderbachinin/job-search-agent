@@ -9,6 +9,9 @@ Mac с ручным запуском (fill_trigger = manual) берёт запр
 он спрашивает о ней сервер (POST /chrome/worker) и заодно сообщает, что он на связи и чем заполняет.
 Команда гаснет, когда очередь опустела, тогда в бот приходит сводка. /queue показывает очередь.
 
+Под итогом каждой формы есть кнопка «Повторить ещё раз» (новый запрос по той же вакансии), а у незаполненной
+и у ждущей ещё и «Удалить из очереди».
+
 API не выставлен наружу: Caddy пропускает только вебхук Hirify и /healthz, сервис слушает 127.0.0.1.
 Mac ходит к нему через SSH-туннель, вдобавок каждый запрос несёт токен CHROME_WORKER_TOKEN.
 
@@ -269,6 +272,8 @@ def chrome_router(db: Database, token: str, notify: Notify, info: Info | None = 
         note = (body.note or "")[:3000] or None
         if job["status"] in FINAL_STATUSES:
             return {"ok": True}  # ответ на прошлую отправку итога потерялся в туннеле, в бот уже писали
+        if job["status"] == "removed" and body.status != "filled":
+            return {"ok": True}  # владелец удалил запрос из очереди: опоздавший статус его не возвращает
         new = body.status
         if new == "requeue":
             new = await db.chrome_requeue(job_id, body.counted)

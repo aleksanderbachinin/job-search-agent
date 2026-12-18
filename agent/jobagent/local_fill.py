@@ -1,9 +1,10 @@
 """Заполнение формы отклика без Claude: Playwright в отдельном Chrome и локальная модель (oMLX, Gemma).
 
 Работа делится так, чтобы маленькой модели на Mac хватало коротких промптов:
-- код открывает страницу, находит форму (по известным ATS, ссылке или одному нажатию «Apply»),
-  собирает поля в короткий список и сам заполняет очевидное: имя, почту, телефон, LinkedIn, резюме,
-  письмо, обязательное согласие на обработку данных;
+- код открывает страницу, находит форму (по известным ATS, ссылкам «Apply» или одному нажатию «Apply»;
+  поиск вакансий и подписка на них формой отклика не считаются), собирает поля в короткий список, в том
+  числе из shadow DOM, и сам заполняет очевидное: имя, почту, телефон, LinkedIn, резюме, письмо,
+  обязательное согласие на обработку данных;
 - вопросы, которые решает только владелец (виза, переезд, зарплата в другой валюте, «откуда узнали»,
   личные вопросы), код оставляет пустыми, модели их не отдаёт;
 - модель за один вызов раскладывает остальные поля (поле профиля, вариант из списка, письмо, открытый
@@ -43,6 +44,7 @@ OMLX_BIN = Path.home() / ".omlx" / "bin" / "omlx"
 MAX_FIELDS = 60
 TEXT_KINDS = {"text", "email", "tel", "url", "number", "date", "textarea", "combobox"}
 CHOICE_KINDS = {"select", "radio"}
+_IDENTITY = {"email", "phone", "full_name", "first_name", "last_name"}
 
 
 class LocalFillError(Exception):
@@ -125,7 +127,7 @@ _ENGLISH_LEVEL = _re(
     r"|(level|proficien|уров|владени|знани).{0,80}(english|английск)"
 )
 _CEFR_EN = _re(r"(?:english|английск\w*)\W{0,3}([abc][12])")
-_AUTOFILL = _re(r"autofill|auto-fill|автозаполн|parse your")
+_AUTOFILL = _re(r"autofill|auto-fill|auto-?complete your|автозаполн|parse your")
 _SKIP_LINKS = _re(r"website|portfolio|github|gitlab|personal site|сайт|портфолио|twitter|behance|dribbble")
 _LETTER = _re(r"cover\s*letter|сопроводит|motivation letter|мотивационн|о себе|сообщени|message to")
 _NOT_LETTER = _re(r"\bskip\b|instead|вместо|не нужн|no need")  # «Skip the cover letter. Instead, send us: …»
@@ -245,6 +247,8 @@ def known_decision(f: Field, profile: dict[str, Any]) -> Decision | None:
     if _COUNTRY.search(label):
         return _choice_from_profile(f, values, "country", "страна: нет подходящего варианта")
     if _CITY.search(label):
+        if f.kind == "combobox" and values.get("location"):  # со страной: иначе Moscow станет Moscow, Idaho
+            return Decision("profile", "location")
         return _choice_from_profile(f, values, "city", "город из списка")
     if _LOCATION.search(label):
         if f.kind in CHOICE_KINDS:
@@ -395,9 +399,11 @@ _ATS_FORMS = [
     (_re(r"^(https?://apply\.workable\.com/[^/?#]+/j/[0-9A-Za-z]+)/?(?:[?#].*)?$"), "{0}/apply/"),
     (_re(r"^(https?://[^/]+\.recruitee\.com/o/[^/?#]+)/?(?:[?#].*)?$"), "{0}/c/new"),
 ]
-_APPLY_TEXT = _re(r"\bapply\b|application|откликнуться|^\s*отклик|подать (заявку|отклик)|\brespond\b")
-_NOT_OPEN = _re(r"exit|close|cancel|withdraw|back to|выйти|закрыть|отмен|назад|вернуться")
-_APPLY_PATH = _re(r"apply|application|job_app|/c/new|respond|otklik")
+_APPLY_TEXT = _re(
+    r"\bapply\b|application|откликнуться|^\s*отклик|подать (заявку|отклик)|\brespond\b|^\s*i.?m interested\s*$"
+)
+_NOT_OPEN = _re(r"exit|close|cancel|withdraw|back to|filter|выйти|закрыть|отмен|назад|вернуться|фильтр")
+_APPLY_PATH = _re(r"apply|application|job_app|/c/new|respond|otklik|oneclick")
 _FRAMED_FORM = _re(r"job_app|/embed|apply|application|/form")
 _SOCIAL_APPLY = _re(r"linked\s*in|indeed|\bhh\b|headhunter|easy apply|with (google|seek|xing)|через (hh|linkedin)")
 _SUBMIT_TEXT = _re(
@@ -408,6 +414,11 @@ _SUBMITTED_TEXT = _re(
     r"|отклик (успешно )?отправлен|спасибо за отклик|ваш отклик (получен|принят|отправлен)"
 )
 _CAPTCHA_FRAME = _re(r"recaptcha|hcaptcha|turnstile|captcha|challenges\.cloudflare")
+_BOT_CHECK_FRAME = _re(r"captcha-delivery\.com|challenges\.cloudflare\.com")  # проверка вместо самой страницы
+_SEARCH_FIELD = _re(r"\bsearch\b|\bkeywords?\b|поиск|ключевые слова")
+_SUBMIT_FORM = _re(r"submit|\bapply\b|^\s*send\b|отправить|откликнуться")
+_NEXT_STEP = _re(r"^\s*(next|next step|continue|save (and|&) continue|далее|продолжить|следующий шаг)\s*$")
+MAX_HOPS = 3  # описание на сайте компании → описание на её ATS → форма
 
 
 def ats_form_url(url: str) -> str:
@@ -437,20 +448,70 @@ def _is_board(url: str) -> bool:
     return bool(host and (JOB_BOARDS.search(host) or HH_HOST.search(host)))
 
 
-def pick_apply_target(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Что нажать, чтобы открыть форму: ссылка на ATS, ссылка «Apply», кнопка «Apply». Иначе None."""
-    links, buttons = [], []
+def _form_link(c: dict[str, Any]) -> bool:
+    """Ссылка «Apply» на саму форму: ATS или адрес с apply, а не страница другой вакансии."""
+    text, href = c.get("text") or "", c.get("href") or ""
+    if ATS_HOSTS.search(_host(href)) and (_APPLY_TEXT.search(text) or _APPLY_PATH.search(href)):
+        return True
+    return bool(_APPLY_TEXT.search(text) and _APPLY_PATH.search(urlparse(href).path))
+
+
+def pick_apply_target(
+    candidates: list[dict[str, Any]], strict: bool = False, buttons: bool = True
+) -> dict[str, Any] | None:
+    """Что нажать, чтобы открыть форму: ссылка на ATS, ссылка «Apply», кнопка «Apply». Иначе None.
+
+    strict: только ссылка на саму форму. Когда на странице уже есть похожие на форму поля или мы ушли с
+    исходной вакансии, просто «Apply» может вести на соседнюю вакансию из списка похожих.
+    buttons: можно ли нажимать кнопки. Кнопка внутри формы с полями её отправляет, такая не подходит."""
+    links, presses = [], []
     for c in candidates:
         text, href = c.get("text") or "", c.get("href") or ""
         if _SOCIAL_APPLY.search(text) or _NOT_OPEN.search(text) or (href.startswith("http") and _is_board(href)):
             continue
         real_link = c.get("tag") == "a" and href.startswith("http") and "#" not in href.split("/")[-1][:1]
-        if real_link and ATS_HOSTS.search(_host(href)) and (_APPLY_TEXT.search(text) or _APPLY_PATH.search(href)):
+        if real_link and ATS_HOSTS.search(_host(href)) and _form_link(c):
             return c
         if not _APPLY_TEXT.search(text):
             continue
-        (links if real_link else buttons).append(c)
-    return (links or buttons or [None])[0]
+        if real_link:
+            if not strict or _form_link(c):
+                links.append(c)
+        elif buttons and not c.get("in_form"):
+            presses.append(c)
+    return (links or presses or [None])[0]
+
+
+def _form_signals(fields: list[Field]) -> set[str]:
+    """О чём спрашивают поля, если это отклик: имя, почта, телефон и т.п."""
+    out = set()
+    for f in fields:
+        text = f"{f.label} {f.name} {f.autocomplete}"
+        if f.kind == "file":
+            out.add("file")
+        if f.kind not in TEXT_KINDS:
+            continue
+        if f.kind == "email" or _EMAIL.search(text):
+            out.add("email")
+        elif f.kind == "tel" or _PHONE.search(text):
+            out.add("phone")
+        elif _LINKEDIN.search(text) or _TELEGRAM.search(text):
+            out.add("profile")
+        elif any(p.search(f.label) for p in (_FULL_NAME, _FIRST_NAME, _LAST_NAME)):
+            out.add("name")
+    return out
+
+
+def form_level(fields: list[Field]) -> int:
+    """2: форма отклика (есть файл или имя с почтой рядом с телефоном или профилем). 1: похоже на форму, но
+    это может быть подписка на вакансии, обратная связь или фильтр. 0: полей отклика нет, только поиск по
+    сайту: такую страницу нельзя считать формой, форма дальше, за «Apply»."""
+    signals = _form_signals(fields)
+    if "file" in signals or (len(signals) >= 2 and signals & {"phone", "profile"}):
+        return 2
+    main = [f for f in fields if f.kind != "checkbox" and f.label.strip()
+            and not _SEARCH_FIELD.search(f"{f.label} {f.name}")]
+    return 1 if len(main) >= 2 else 0
 
 
 def is_submit_like(el: dict[str, Any], opening: bool = False) -> bool:
@@ -621,8 +682,37 @@ Rules:
 
 # ---------- страница ----------
 
+# Обход вместе с открытым shadow DOM, в порядке документа: формы SmartRecruiters и других сайтов на
+# веб-компонентах целиком лежат там, обычный querySelectorAll их полей не видит.
+_DEEP_JS = r"""
+  const deep = (sel, from) => {
+    const out = [];
+    const walk = root => {
+      for (const el of root.querySelectorAll('*')) {
+        if (el.matches(sel)) out.push(el);
+        if (el.shadowRoot) walk(el.shadowRoot);
+      }
+    };
+    walk(from || document);
+    return out;
+  };
+  const up = el => el.parentElement || el.getRootNode().host || null;
+  const closest = (el, sel) => {
+    for (let n = el; n; n = n.getRootNode().host) { const hit = n.closest(sel); if (hit) return hit; }
+    return null;
+  };
+  // Подпись кнопки или варианта. У веб-компонента она лежит снаружи, в slot: тогда берём её у компонента.
+  const caption = (el, own) => {
+    const t = own(el);
+    if (t || !el.querySelector('slot')) return t;
+    for (let h = el.getRootNode().host; h; h = h.getRootNode().host) { const o = own(h); if (o) return o; }
+    return '';
+  };
+"""
+
 _COLLECT_JS = r"""
 (prefix) => {
+""" + _DEEP_JS + r"""
   const norm = s => (s || '').replace(/\s+/g, ' ').trim();
   const vis = el => {
     if (!el || !el.isConnected) return false;
@@ -632,18 +722,37 @@ _COLLECT_JS = r"""
     return r.width > 0 && r.height > 0;
   };
   const textOf = el => norm(el ? (el.innerText || el.textContent) : '');
-  const byId = id => document.getElementById(id);
+  const byId = (id, el) => {
+    const root = el.getRootNode();
+    return (root.getElementById && root.getElementById(id)) || document.getElementById(id);
+  };
+  const controls = deep('input, textarea, select');
+  const files = controls.filter(el => el.type === 'file');
+  const inside = (el, box) => { for (let p = el; p; p = up(p)) if (p === box) return true; return false; };
+  // «Choose a file» не говорит, что загружать: ищем рядом слово «Resume», «Cover letter» или
+  // «autocomplete», пока в блоке только это поле файла.
+  const FILE_WORDS = /resume|résumé|\bcv\b|cover|auto-?fill|auto-?complete|parse|резюме|сопровод|автозаполн/i;
+  const fileLabel = (el, label) => {
+    if (FILE_WORDS.test(label + ' ' + (el.name || ''))) return label;
+    for (let p = up(el), i = 0; p && i < 14 && p.tagName !== 'BODY' && p.tagName !== 'FORM'; p = up(p), i++) {
+      if (files.some(f => f !== el && inside(f, p))) break;
+      const t = textOf(p);
+      if (t.length > 300) break;
+      if (FILE_WORDS.test(t)) return t;
+    }
+    return label;
+  };
   const labelFor = el => {
     let t = '';
     if (el.labels && el.labels.length) t = Array.from(el.labels).map(textOf).join(' ');
     if (!t && el.getAttribute('aria-labelledby'))
-      t = el.getAttribute('aria-labelledby').split(/\s+/).map(i => textOf(byId(i))).join(' ');
+      t = el.getAttribute('aria-labelledby').split(/\s+/).map(i => textOf(byId(i, el))).join(' ');
     if (!t) t = el.getAttribute('aria-label') || '';
     // Ближайший контейнер с текстом, потом подсказка в поле, потом дальние контейнеры. Контейнер, где
     // только «Yes No» (вопрос да/нет в Ashby), пропускаем: вопрос выше.
     const near = (from, to, max) => {
-      let p = el.parentElement;
-      for (let i = 0; i < to && p; i++, p = p.parentElement) {
+      let p = up(el);
+      for (let i = 0; i < to && p; i++, p = up(p)) {
         if (p.tagName === 'FORM' || p.tagName === 'BODY') break;
         if (i < from) continue;
         const own = textOf(p);
@@ -659,16 +768,16 @@ _COLLECT_JS = r"""
     return norm(t).slice(0, 300);
   };
   const groupLabel = el => {
-    const fs = el.closest('fieldset');
+    const fs = closest(el, 'fieldset');
     if (fs) { const lg = fs.querySelector('legend'); if (lg && textOf(lg)) return textOf(lg).slice(0, 300); }
-    const rg = el.closest('[role=radiogroup],[role=group]');
+    const rg = closest(el, '[role=radiogroup],[role=group]');
     if (rg) {
       const l = rg.getAttribute('aria-label') ||
-        (rg.getAttribute('aria-labelledby') ? textOf(byId(rg.getAttribute('aria-labelledby'))) : '');
+        (rg.getAttribute('aria-labelledby') ? textOf(byId(rg.getAttribute('aria-labelledby'), rg)) : '');
       if (l) return norm(l).slice(0, 300);
     }
-    let p = el.parentElement;
-    for (let i = 0; i < 5 && p; i++, p = p.parentElement) {
+    let p = up(el);
+    for (let i = 0; i < 5 && p; i++, p = up(p)) {
       if (el.name && p.querySelectorAll('input[type=radio][name="' + CSS.escape(el.name) + '"]').length > 1) {
         const prev = p.previousElementSibling;
         if (prev && textOf(prev) && textOf(prev).length <= 300) return textOf(prev);
@@ -680,8 +789,8 @@ _COLLECT_JS = r"""
   const shown = el => {
     if (el.type === 'file') {
       // Поле файла почти всегда спрятано под своей кнопкой: виден ли кто-то из предков до самой формы.
-      let p = el.parentElement;
-      for (let i = 0; i < 8 && p; i++, p = p.parentElement) {
+      let p = up(el);
+      for (let i = 0; i < 8 && p; i++, p = up(p)) {
         if (vis(p)) return true;
         if (p.tagName === 'FORM') return false;
       }
@@ -690,21 +799,31 @@ _COLLECT_JS = r"""
     if (el.getAttribute('aria-hidden') === 'true') return false;  // служебные поля выпадающих списков
     if (el.tabIndex === -1 && getComputedStyle(el).opacity === '0') return false;
     if (vis(el)) return true;
-    const lab = el.closest('label') || (el.labels && el.labels[0]);
+    const lab = closest(el, 'label') || (el.labels && el.labels[0]);
     if (lab && vis(lab)) return true;
-    let p = el.parentElement;
-    return !!(p && vis(p));
+    const p = up(el);
+    return !!(p && p.tagName !== 'BODY' && !el.hidden && vis(p));
+  };
+  // Текст страницы для «отклик отправлен»: body.innerText не видит shadow DOM.
+  const pageText = () => {
+    let t = norm(document.body ? document.body.innerText : '').slice(0, 3000);
+    for (const host of deep('*').filter(el => el.shadowRoot)) {
+      if (t.length >= 6000) break;
+      for (const c of host.shadowRoot.children)
+        if (!/^(STYLE|SCRIPT|LINK|SLOT)$/.test(c.tagName) && vis(c)) t += ' ' + textOf(c);
+    }
+    return t.slice(0, 6000);
   };
   const out = [], groups = {};
   let n = 0, password = false, captcha = false;
-  for (const el of document.querySelectorAll('input, textarea, select')) {
+  for (const el of controls) {
     const tag = el.tagName.toLowerCase();
     const type = tag === 'input' ? (el.type || 'text').toLowerCase() : tag;
     if (['hidden', 'submit', 'button', 'image', 'reset', 'search'].includes(type)) continue;
     if (type === 'password') { if (vis(el)) password = true; continue; }
     if (el.disabled || el.readOnly) continue;
     if (!shown(el)) continue;
-    if (/^(q|s|search|query|keywords?)$/i.test(el.name || '')) continue;
+    if (/^(q|s|search|query|keywords?)$/i.test(el.name || '') || closest(el, '[role=search]')) continue;
     if (/captcha|turnstile/i.test((el.name || '') + ' ' + (el.id || '') + ' ' + (el.className || ''))) { captcha = true; continue; }
     let kind = type;
     if (tag === 'input' && (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') === 'list'))
@@ -729,14 +848,14 @@ _COLLECT_JS = r"""
     }
     const id = prefix + (n++);
     el.setAttribute('data-lf', id);
-    const label = labelFor(el);
+    const label = kind === 'file' ? fileLabel(el, labelFor(el)) : labelFor(el);
     const f = {id, kind, label, required: required || (label.length < 250 && /\*/.test(label)), options: [], name: el.name || el.id || '',
                autocomplete: el.getAttribute('autocomplete') || '', value: '', maxlength: null,
                placeholder: el.getAttribute('placeholder') || '', group: '',
                hint: (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(i => i && !/error/i.test(i))
-                 .map(i => textOf(byId(i))).filter(Boolean).join(' ').slice(0, 600)};
+                 .map(i => textOf(byId(i, el))).filter(Boolean).join(' ').slice(0, 600)};
     if (kind === 'checkbox' && el.name &&
-        document.querySelectorAll('input[type=checkbox][name="' + CSS.escape(el.name) + '"]').length > 1)
+        controls.filter(c => c.type === 'checkbox' && c.name === el.name).length > 1)
       f.group = groupLabel(el);
     if (kind === 'select') {
       f.options = Array.from(el.options).filter(o => o.value !== '' && !o.disabled).map(o => norm(o.text));
@@ -747,12 +866,13 @@ _COLLECT_JS = r"""
     if (el.maxLength && el.maxLength > 0) f.maxlength = el.maxLength;
     out.push(f);
   }
-  return {fields: out, password, captcha, text: norm(document.body ? document.body.innerText : '').slice(0, 3000)};
+  return {fields: out, password, captcha, text: pageText()};
 }
 """
 
 _CANDIDATES_JS = r"""
 () => {
+""" + _DEEP_JS + r"""
   const norm = s => (s || '').replace(/\s+/g, ' ').trim();
   const vis = el => {
     const st = getComputedStyle(el);
@@ -762,14 +882,16 @@ _CANDIDATES_JS = r"""
   };
   const out = [];
   let i = 0;
-  for (const el of document.querySelectorAll('a, button, [role=button], input[type=button], input[type=submit]')) {
+  for (const el of deep('a, button, [role=button], input[type=button], input[type=submit]')) {
     if (!vis(el)) continue;
-    const text = norm(el.innerText || el.value || el.getAttribute('aria-label') || '').slice(0, 120);
+    const text = caption(el, n => norm(n.innerText || n.value || n.getAttribute('aria-label') || '')).slice(0, 120);
     if (!text) continue;
     const id = String(i++);
     el.setAttribute('data-lf-apply', id);
+    const form = el.tagName === 'A' ? null : closest(el, 'form');
     out.push({id, tag: el.tagName.toLowerCase(), type: el.tagName === 'A' ? '' : (el.type || '').toLowerCase(),
-              text, href: el.tagName === 'A' ? el.href : '', role: el.getAttribute('role') || ''});
+              text, href: el.tagName === 'A' ? el.href : '', role: el.getAttribute('role') || '',
+              in_form: !!(form && deep('[data-lf]', form).length)});
     if (i >= 400) break;
   }
   return out;
@@ -784,11 +906,11 @@ class _Scan:
     password: bool
     captcha: bool
     text: str
+    bot_check: bool = False  # вместо страницы проверка на бота (DataDome, Cloudflare)
 
     @property
-    def has_form(self) -> bool:
-        main = [f for f in self.fields if f.kind != "checkbox"]
-        return len(main) >= 2 or any(f.kind == "file" for f in self.fields)
+    def level(self) -> int:
+        return form_level(self.fields)
 
 
 async def _settle(page: Any) -> None:
@@ -805,6 +927,7 @@ async def _scan(page: Any) -> _Scan:
     placeholder_list: list[str] = []
     frames = list(page.frames)
     password = captcha = False
+    bot_check = any(_BOT_CHECK_FRAME.search(f.url or "") for f in frames)
     text = ""
     for i, frame in enumerate(frames):
         if _CAPTCHA_FRAME.search(frame.url or ""):
@@ -833,14 +956,15 @@ async def _scan(page: Any) -> _Scan:
     placeholders = {f.id: raw_ph for f, raw_ph in zip(fields, placeholder_list) if raw_ph}
     fields = [replace(f, label=placeholders[f.id]) if counts[f.label] > 1 and f.kind not in ("checkbox", "radio")
               and f.id in placeholders else f for f in fields]
-    return _Scan(fields[:MAX_FIELDS], frames, password, captcha, text)
+    return _Scan(fields[:MAX_FIELDS], frames, password, captcha, text, bot_check)
 
 
 async def _scan_waiting(page: Any) -> _Scan:
     await _settle(page)
     scan = await _scan(page)
-    for pause in (3000, 6000):  # формы на React дорисовываются после загрузки, иногда долго
-        if scan.has_form or scan.password:
+    for waited, pause in enumerate((3000, 6000)):  # формы на React дорисовываются после загрузки, иногда долго
+        # Похожее на форму (подписка на вакансии) может появиться раньше самой формы: ждём ещё раз.
+        if scan.password or scan.level == 2 or (waited and scan.level):
             break
         await page.wait_for_timeout(pause)
         scan = await _scan(page)
@@ -862,50 +986,82 @@ async def _open_framed(page: Any) -> bool:
     return True
 
 
+def _same_page(a: str, b: str) -> bool:
+    return a.split("#")[0].rstrip("/") == b.split("#")[0].rstrip("/")
+
+
 async def _open_form(page: Any, url: str) -> tuple[Any, _Scan, str | None]:
     """Страница с формой, её поля и итог, если формы нет: no_form, blocked или submitted.
+
+    Форма часто не на странице вакансии, а за «Apply», иногда через ещё одно описание на ATS: идём по
+    ссылкам, не больше MAX_HOPS раз, и один раз за всё время можем нажать кнопку «Apply». Поиск вакансий в
+    шапке сайта формой не считается (form_level): иначе до «Apply» дело не дойдёт.
 
     На площадке вакансий владелец залогинен, и «Откликнуться» там отправляет отклик в один клик, а поле
     файла может сразу загрузить резюме. Поэтому на площадке ни полей, ни кнопок: только переход по ссылке
     на форму компании или её ATS. Адрес страницы проверяется и после каждого перехода (редирект, новое окно)."""
     await page.goto(url, wait_until="domcontentloaded", timeout=45000)
-    scan = await _scan_waiting(page)
-    if scan.password:
-        return page, scan, "blocked"
-    if scan.has_form and not _is_board(page.url):
-        return page, scan, None
-
-    if await _open_framed(page):
+    clicked = False
+    for hop in range(MAX_HOPS + 1):
         scan = await _scan_waiting(page)
+        if hop and _SUBMITTED_TEXT.search(scan.text):
+            return page, scan, "submitted"
+        if hop and _is_board(page.url):  # ссылка или кнопка компании увела на площадку
+            return page, scan, "no_form"
+        if not scan.password and scan.level < 2 and await _open_framed(page):  # форма ATS во фрейме
+            scan = await _scan_waiting(page)
         if scan.password:
             return page, scan, "blocked"
-        if scan.has_form and not _is_board(page.url):
+        board = _is_board(page.url)
+        if scan.level == 2 and not board:
             return page, scan, None
 
-    candidates = await page.main_frame.evaluate(_CANDIDATES_JS)
-    target = pick_apply_target(candidates)
-    if target is None:
-        return page, scan, "no_form"
-    if target["tag"] == "a" and (target.get("href") or "").startswith("http") and "#" not in target["href"]:
-        await page.goto(target["href"], wait_until="domcontentloaded", timeout=45000)
-    else:
-        if is_submit_like(target, opening=True) or _is_board(page.url):
+        target = None
+        if hop < MAX_HOPS:
+            candidates = await page.main_frame.evaluate(_CANDIDATES_JS)
+            candidates = [c for c in candidates if not (c["tag"] == "a" and _same_page(c["href"], page.url)
+                                                        and "#" not in c["href"])]
+            target = pick_apply_target(
+                candidates,
+                # Есть имя или почта (подписка, обратная связь, короткая форма) или уже ушли с исходной
+                # страницы: только ссылка на саму форму, не на соседнюю вакансию.
+                strict=hop > 0 or bool(scan.level and _form_signals(scan.fields)),
+                # Рядом с полями кнопка «Apply» может отправлять их: открывающей считаем её только без полей.
+                buttons=not clicked and not scan.level and not board,
+            )
+        if target is None:
+            if scan.level and not board:
+                return page, scan, None
+            return page, scan, "blocked" if scan.bot_check else "no_form"
+        href = target.get("href") or ""
+        if target["tag"] == "a" and href.startswith("http") and "#" not in href:
+            await page.goto(ats_form_url(href), wait_until="domcontentloaded", timeout=45000)
+            continue
+        if is_submit_like(target, opening=True) or clicked or scan.level or board:
             return page, scan, "no_form"
+        clicked = True
         before = len(page.context.pages)
         await page.locator(f'[data-lf-apply="{target["id"]}"]').first.click(timeout=8000)
         await page.wait_for_timeout(1500)
         if len(page.context.pages) > before:
             page = page.context.pages[-1]
-    scan = await _scan_waiting(page)
-    if _SUBMITTED_TEXT.search(scan.text):
-        return page, scan, "submitted"
-    if _is_board(page.url):  # ссылка или кнопка компании увела на площадку
-        return page, scan, "no_form"
-    if not scan.has_form and not scan.password and await _open_framed(page):  # Comeet: форма во фрейме после нажатия
-        scan = await _scan_waiting(page)
-    if scan.password:
-        return page, scan, "blocked"
-    return page, scan, None if scan.has_form and not _is_board(page.url) else "no_form"
+    raise AssertionError("последний проход цикла всегда возвращает итог")
+
+
+async def _more_steps(scan: _Scan) -> bool:
+    """Заполнен только первый шаг: на странице «Next», а кнопки отправки нет."""
+    texts = []
+    for i in {f.frame for f in scan.fields}:
+        try:
+            texts += [c["text"] for c in await scan.frames[i].evaluate(_CANDIDATES_JS) if c["tag"] != "a"]
+        except Exception:  # noqa: BLE001: фрейм ушёл
+            continue
+    submit = [t for t in texts if _SUBMIT_FORM.search(t) and not _SOCIAL_APPLY.search(t)]
+    return any(_NEXT_STEP.search(t) for t in texts) and not submit
+
+
+def _identifies(d: Decision | None) -> bool:
+    return d is not None and (d.action == "resume" or (d.action == "profile" and d.value in _IDENTITY))
 
 
 def owner_items(fields: list[Field], plan: dict[str, Decision]) -> list[str]:
@@ -927,17 +1083,20 @@ def owner_items(fields: list[Field], plan: dict[str, Decision]) -> list[str]:
 # Видимые варианты открытого выпадающего списка. Скрытые (список телефонных кодов Greenhouse из сотен
 # role=option стоит в документе раньше) не берём. Каждому видимому ставим data-lf-opt с номером.
 _OPTIONS_JS = r"""() => {
-  document.querySelectorAll('[data-lf-opt]').forEach(o => o.removeAttribute('data-lf-opt'));
+""" + _DEEP_JS + r"""
+  deep('[data-lf-opt]').forEach(o => o.removeAttribute('data-lf-opt'));
   const vis = o => { const r = o.getBoundingClientRect(), s = getComputedStyle(o);
                      return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
-  return [...document.querySelectorAll('[role=option], .select__option')].filter(vis).slice(0, 60)
-    .map((o, i) => { o.setAttribute('data-lf-opt', String(i)); return (o.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200); });
+  return deep('[role=option], .select__option').filter(vis).slice(0, 60)
+    .map((o, i) => { o.setAttribute('data-lf-opt', String(i)); 
+      return caption(o, n => (n.textContent || '').replace(/\s+/g, ' ').trim()).slice(0, 200); });
 }"""
 
 
 def best_option(options: list[str], value: str) -> int | None:
     """Номер варианта для значения «Город, Страна» или «Страна»: сначала точное совпадение первой части,
-    потом начало, потом вхождение. Если у значения есть страна, вариант без неё не берётся."""
+    потом начало, потом вхождение. Если у значения есть страна, вариант без неё берётся, только когда это
+    ровно название города."""
     parts = [x.strip().casefold() for x in value.split(",") if x.strip()]
     if not parts:
         return None
@@ -946,8 +1105,10 @@ def best_option(options: list[str], value: str) -> int | None:
     for i, text in enumerate(options):
         low = text.casefold()
         if rest and not any(r in low for r in rest):
-            continue  # город тот, страна другая: Moscow, Idaho вместо Moscow, Russia
-        if low.split(",")[0].strip() == want:
+            if low.strip() != want:
+                continue  # город тот, страна другая: Moscow, Idaho вместо Moscow, Russia
+            score = 1  # в списке только названия городов
+        elif low.split(",")[0].strip() == want:
             score = 30
         elif low.startswith(want):
             score = 20
@@ -1101,6 +1262,9 @@ async def fill_page(page: Any, url: str, *, profile: dict[str, Any], pdf: Path, 
         answers, dropped, warnings, foreign = await _llm_answers(llm, answer_fields, sources, values, vacancy)
 
     filled, answered = [], []
+    # Отклик узнаётся по имени, почте, телефону или резюме. Если не вписано ни одно из них (и сайт не
+    # подставил сам), это не заполненная форма, что бы ни попало в остальные поля.
+    identified = any(f.value and _identifies(known_decision(f, profile)) for f in scan.fields)
     left = owner_items(scan.fields, plan)
     for f in scan.fields:
         d = plan.get(f.id, Decision("skip"))
@@ -1130,6 +1294,7 @@ async def fill_page(page: Any, url: str, *, profile: dict[str, Any], pdf: Path, 
             left.append(f"{name}: не получилось заполнить")
             continue
         filled.append(name)
+        identified = identified or _identifies(d)
         if d.action == "answer":
             answered.append({"question": f.label, "answer": value})
 
@@ -1140,8 +1305,11 @@ async def fill_page(page: Any, url: str, *, profile: dict[str, Any], pdf: Path, 
     if dropped:
         note.append("Убрал из ответов числа без источника: " + ", ".join(dict.fromkeys(dropped)) + ".")
     note += [f"⚠️ {w}" for w in warnings]
-    return {"outcome": "filled", "filled_fields": filled, "left_for_owner": left, "answers": answered,
-            "wrong_language": foreign, "note": " ".join(note)}
+    if not identified:
+        note.append("Ни имя, ни почта, ни резюме не вписаны: похоже, это не форма отклика.")
+    return {"outcome": "filled" if identified and filled else "empty", "filled_fields": filled, "left_for_owner": left,
+            "answers": answered, "wrong_language": foreign, "more_steps": await _more_steps(scan),
+            "note": " ".join(note)}
 
 
 # ---------- Chrome для откликов ----------

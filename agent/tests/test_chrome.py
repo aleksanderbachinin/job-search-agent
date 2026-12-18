@@ -710,7 +710,7 @@ def make_worker(tmp_path, reports, packages=(), **kw):
     return FakeWorker(cfg, worker_http(reports, ITEM, packages), **kw)
 
 
-FILLED = {"outcome": "filled", "filled_fields": [], "left_for_owner": [], "note": ""}
+FILLED = {"outcome": "filled", "filled_fields": ["Name", "CV"], "left_for_owner": [], "note": ""}
 
 
 async def test_closed_lid_takes_nothing_from_server(tmp_path, mac):
@@ -1087,7 +1087,7 @@ async def test_whole_path_from_press_to_filled_form(db, api, tmp_path, mac):
     assert (await db.chrome_job(job_id))["status"] == "requested" and api.sent == []
     w.result = FILLED
     await w.run_once()
-    assert api.sent == [(SLUG, "filled", "Всё заполнено.")] and not w.built
+    assert api.sent == [(SLUG, "filled", "Всё заполнено, полей: 2.")] and not w.built
     assert w.filled_with[1].read_bytes() == b"%PDF-1"
     assert await w.run_once() is False
 
@@ -1124,14 +1124,33 @@ async def test_open_answers_stay_on_mac(tmp_path):
 
 def test_short_note_skips_submit_item_and_handles_nothing_left():
     left = ["Locations (Denmark, France): решает владелец", "Address: нет в источниках", "Кнопка отправки: владелец"]
-    assert cw.short_note({"outcome": "filled", "left_for_owner": left}) == "Осталось: Locations (Denmark, France), Address."
-    assert cw.short_note({"outcome": "filled", "left_for_owner": []}) == "Всё заполнено."
+    done = {"outcome": "filled", "filled_fields": ["Name", "CV"]}
+    assert cw.short_note({**done, "left_for_owner": left}) == "Осталось: Locations (Denmark, France), Address."
+    assert cw.short_note({**done, "left_for_owner": []}) == "Всё заполнено, полей: 2."
     assert cw.short_note({"outcome": "blocked", "note": "long text"}) == "Нужен вход или капча."
 
 
 def test_short_note_warns_about_answer_in_wrong_language():
-    note = cw.short_note({"outcome": "filled", "left_for_owner": [], "wrong_language": ["Расскажи о своем опыте"]})
-    assert note.startswith("Всё заполнено.\n⚠️") and "Расскажи о своем опыте" in note
+    note = cw.short_note({"outcome": "filled", "filled_fields": ["Name"], "left_for_owner": [],
+                          "wrong_language": ["Расскажи о своем опыте"]})
+    assert note.startswith("Всё заполнено, полей: 1.\n⚠️") and "Расскажи о своем опыте" in note
+
+
+def test_short_note_says_when_form_has_more_steps():
+    note = cw.short_note({"outcome": "filled", "filled_fields": ["Name", "CV"], "left_for_owner": [], "more_steps": True})
+    assert "Всё заполнено" not in note and note.startswith("Первый шаг заполнен, полей: 2.") and "Next" in note
+
+
+@pytest.mark.parametrize("outcome", ["filled", "empty"])
+async def test_form_without_a_single_filled_field_is_a_failure(tmp_path, outcome):
+    """Delivery Hero 18.12: «полей 0, оставлено вам 0» превратилось в «Всё заполнено». Правило общее для
+    обоих движков: агент Claude тоже может вернуть filled с пустым списком."""
+    reports = []
+    cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path)
+    result = {"outcome": outcome, "filled_fields": [], "left_for_owner": ["Salary: решаете вы"], "note": ""}
+    await FakeWorker(cfg, worker_http(reports, ITEM), result=result).run_once()
+    assert reports[-1]["status"] == "failed"
+    assert "Форма не заполнена" in reports[-1]["note"] and "Salary" in reports[-1]["note"]
 
 
 def test_avito_form_opens_frame_address_directly():
@@ -1452,3 +1471,123 @@ async def test_command_menu_failure_does_not_stop_service(caplog):
 
     await publish_commands(Bot("123456:" + "A" * 35, session=Down()), chrome=True)
     assert "меню команд" in caplog.text
+
+
+# ---------- кнопки под итогом: повторить и удалить из очереди ----------
+
+
+async def finished_job(db, status="failed", slug=SLUG):
+    job_id, _ = await db.chrome_request(slug, FORM)
+    await db.chrome_claim()
+    await db.chrome_update(job_id, status, "итог")
+    return job_id
+
+
+async def test_result_message_has_repeat_and_remove_buttons(db):
+    from aiogram import Bot
+    from jobagent.bot import Notifier
+    from test_bot import FakeSession
+
+    session = FakeSession()
+    notifier = Notifier(Bot("123456:" + "A" * 35, session=session), OWNER, chrome_button=True)
+    v = await shown(db)
+    want = {"filled": ["cj:re:7"], "failed": ["cj:re:7", "cj:rm:7"], "requested": ["cj:rm:7"]}
+    for status, data in want.items():
+        session.calls.clear()
+        await notifier.chrome_result(v, {"id": 7, "status": status, "note": "ok"})
+        (msg,) = session.of(SendMessage)
+        assert [d for _, d in buttons(msg.reply_markup)] == data, status
+    session.calls.clear()
+    await notifier.chrome_result(v, {"id": None, "status": "unsaved", "note": "OSError"})
+    assert session.of(SendMessage)[0].reply_markup is None  # это про файлы, запроса нет
+
+
+async def test_repeat_queues_again_and_starts_filling_when_alone(db, ch):
+    """Ручной запуск: «Повторить» по единственной вакансии не должно требовать ещё и /fill."""
+    await shown(db, detail=detail(contact=contact(FORM)))
+    await db.chrome_worker_seen("manual", "local")
+    old = await finished_job(db, "filled")
+    await ch.press(f"cj:re:{old}")
+    (job,) = await db.chrome_queue()
+    assert job["id"] != old and (await db.chrome_job(job["id"]))["attempts"] == 0
+    assert await db.chrome_fill() is not None and "Заполняю" in ch.answer.text
+    # Под сообщением остаётся кнопка убрать новый запрос, а не старый.
+    assert [d for _, d in ch.keyboard] == ["nop", f"cj:rm:{job['id']}"]
+
+    ch.session.calls.clear()
+    await ch.press(f"cj:re:{old}")  # второе нажатие второго запроса не ставит
+    assert len(await db.chrome_queue()) == 1 and "Уже в очереди" in ch.answer.text
+
+
+async def test_repeat_does_not_start_the_rest_of_the_queue(db, ch):
+    await shown(db, detail=detail(contact=contact(FORM)))
+    await second_vacancy(db)
+    await db.chrome_worker_seen("manual", "local")
+    old = await finished_job(db)
+    await db.chrome_request(OTHER, FORM)  # эту вакансию владелец ещё не велел заполнять
+    await ch.press(f"cj:re:{old}")
+    assert len(await db.chrome_queue()) == 2 and await db.chrome_fill() is None
+    assert "/fill" in ch.answer.text and "в очереди 2" in ch.answer.text
+
+
+async def test_repeat_rebuilds_missing_package_first(db):
+    seen = []
+
+    class Runner:
+        async def prepare(self, v):
+            seen.append((v.slug, len(await db.chrome_queue())))
+
+    harness = Harness(db, FakeHirify())
+    harness.dp = make_dispatcher(db, harness.hirify, OWNER, Runner(), chrome_button=True)
+    await shown(db, detail=detail(contact=contact(FORM)))
+    await harness.press(f"cj:re:{await finished_job(db)}")
+    assert seen == [(SLUG, 0)] and len(await db.chrome_queue()) == 1
+
+
+async def test_remove_takes_failed_job_out_of_queue_and_results(db, ch):
+    await shown(db, detail=detail(contact=contact(FORM)))
+    job_id = await finished_job(db)
+    await ch.press(f"cj:rm:{job_id}")
+    assert "Удалил из очереди" in ch.answer.text
+    assert await db.chrome_queue() == [] and await db.chrome_finished("2000-01-01") == []
+    assert [d for _, d in ch.keyboard] == ["nop", f"cj:re:{job_id}"]  # передумал: можно вернуть
+    assert ("chrome_removed", SLUG) in [e[:2] for e in await events(db)]
+    assert (await db.get(SLUG)).status == "shown"  # сама вакансия остаётся
+
+
+async def test_remove_after_repeat_cancels_the_new_job(db, ch):
+    await shown(db, detail=detail(contact=contact(FORM)))
+    old = await finished_job(db)
+    await ch.press(f"cj:re:{old}")
+    assert len(await db.chrome_queue()) == 1
+    ch.session.calls.clear()
+    await ch.press(f"cj:rm:{old}")  # кнопка старого сообщения убирает и новый запрос по этой вакансии
+    assert await db.chrome_queue() == [] and await db.chrome_claim() is None
+
+
+async def test_remove_while_mac_fills_is_refused(db, ch):
+    await shown(db, detail=detail(contact=contact(FORM)))
+    job_id, _ = await db.chrome_request(SLUG, FORM)
+    await db.chrome_claim()
+    await db.chrome_update(job_id, "filling")
+    await ch.press(f"cj:rm:{job_id}")
+    assert "уже заполняет" in ch.answer.text and (await db.chrome_job(job_id))["status"] == "filling"
+
+
+async def test_removed_job_does_not_come_back_from_mac(db, api):
+    # Mac вернул запрос с опозданием (сон, туннель), когда владелец его уже удалил.
+    await shown(db, detail=detail(contact=contact(FORM)))
+    job_id, _ = await db.chrome_request(SLUG, FORM)
+    assert await db.chrome_remove(job_id)
+    for status in ("requeue", "filling", "failed"):
+        r = await api.post(f"/chrome/jobs/{job_id}/status", headers=AUTH, json={"status": status, "note": "x"})
+        assert r.status_code == 200 and (await db.chrome_job(job_id))["status"] == "removed"
+    assert api.sent == []
+    # А вот заполненную форму скрывать нельзя: вкладка на Mac ждёт отправки.
+    await api.post(f"/chrome/jobs/{job_id}/status", headers=AUTH, json={"status": "filled", "note": "ok"})
+    assert [x[:2] for x in api.sent] == [(SLUG, "filled")]
+
+
+async def test_buttons_of_unknown_job_answer_politely(db, ch):
+    await ch.press("cj:re:999")
+    assert "не найден" in ch.answer.text

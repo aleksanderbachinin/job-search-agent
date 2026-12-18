@@ -364,13 +364,27 @@ def render_note(result: dict[str, Any], folder: Path) -> str:
 _SUBMIT_ITEM = re.compile(r"submit|отправ|кнопк", re.IGNORECASE)
 
 
+def outcome_of(result: dict[str, Any]) -> str:
+    """Итог заполнения. «filled» без единого заполненного поля: не заполненная форма, а «empty». Проверяет
+    код, одинаково для обоих движков: «нечего оставить вам» ещё не значит «всё заполнено»."""
+    outcome = result.get("outcome") or "no_form"
+    return "empty" if outcome == "filled" and not result.get("filled_fields") else outcome
+
+
 def short_note(result: dict[str, Any]) -> str:
     """Строка для бота: что осталось заполнить или почему не вышло. Подробности в APPLY.md и в форме."""
-    if result.get("outcome") != "filled":
-        return FAILED_PREFIX.get(result.get("outcome"), FAILED_PREFIX["no_form"]).strip()
+    outcome, filled = outcome_of(result), len(result.get("filled_fields") or [])
     left = [str(x).split(":")[0].strip() for x in result.get("left_for_owner") or []]
     left = [x for x in left if x and not _SUBMIT_ITEM.search(x)]
-    note = "Осталось: " + ", ".join(left) + "." if left else "Всё заполнено."
+    rest = "Осталось: " + ", ".join(left) + "." if left else ""
+    if outcome != "filled":
+        note = FAILED_PREFIX.get(outcome, FAILED_PREFIX["no_form"]).strip()
+        return f"{note} {rest}".strip() if outcome == "empty" else note
+    if result.get("more_steps"):
+        note = f"Первый шаг заполнен, полей: {filled}. {rest}".strip()
+        note += "\nФорма из нескольких шагов: после «Next» могут быть ещё вопросы."
+    else:
+        note = rest or f"Всё заполнено, полей: {filled}."
     if foreign := result.get("wrong_language"):
         note += "\n⚠️ Ответ не на языке вопроса, перепишите перед отправкой: " + ", ".join(map(str, foreign)) + "."
     return note
@@ -379,6 +393,7 @@ def short_note(result: dict[str, Any]) -> str:
 FAILED_PREFIX = {
     "blocked": "Нужен вход или капча. ",
     "no_form": "Формы на странице нет. ",
+    "empty": "Форма не заполнена: не нашёл полей отклика (имя, почта, резюме). Проверьте вкладку. ",
     # Сайт отправил отклик по кнопке, открывающей форму: владелец должен узнать об этом сразу.
     "submitted": "⚠️ ОТКЛИК УЖЕ ОТПРАВЛЕН сайтом после нажатия кнопки открытия формы. Проверьте страницу. ",
 }
@@ -855,7 +870,7 @@ class Worker:
         if result.get("outcome") == "blocked" and slept():  # страница могла не открыться из-за сна
             await self.report(job["id"], "requeue")
             return
-        status = "filled" if result.get("outcome") == "filled" else "failed"
+        status = "filled" if outcome_of(result) == "filled" else "failed"
         await self.report(job["id"], status, note)
 
     def pause(self, e: ClaudeCodeLimitError) -> str | None:

@@ -1,0 +1,71 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Easy apply</title></head>
+<body>
+<!-- Как форма SmartRecruiters (oneclick-ui): тега form нет, поля внутри shadow DOM своих элементов, у
+     загрузки файла подпись «Choose a file», а слово Resume стоит рядом. Первая загрузка: автозаполнение.
+     Кнопка Next ведёт на второй шаг с вопросами. -->
+<h1>Product Manager</h1>
+<section><div>Easy Apply</div><div>Choose an option to autocomplete your application. You can still fill your profile manually.</div>
+  <x-drop id="auto"></x-drop><button type="button">Apply With Indeed</button></section>
+<section><div>Personal information</div>
+  <x-input id="fn" label="First name" required></x-input>
+  <x-input id="ln" label="Last name" required></x-input>
+  <x-input id="em" label="Email" type="email" required></x-input>
+  <x-input id="em2" label="Confirm your email" type="email" required></x-input>
+  <x-city id="city"></x-city>
+  <x-input id="ph" aria="Phone number" type="tel" required></x-input>
+  <x-input id="li" label="LinkedIn"></x-input>
+  <x-input id="fb" label="Facebook"></x-input>
+</section>
+<section><div>Resume *</div><x-drop id="cv"></x-drop></section>
+<x-button>Next</x-button>
+<script>
+  let n = 0;
+  customElements.define('x-input', class extends HTMLElement {
+    connectedCallback() {
+      const id = 'in' + n++, label = this.getAttribute('label'), req = this.hasAttribute('required');
+      this.attachShadow({mode: 'open'}).innerHTML = '<x-field><div>' +
+        (label ? `<label for="${id}">${label}${req ? '<span>*</span>' : ''}</label>` : '') +
+        `<input id="${id}" type="${this.getAttribute('type') || 'text'}" aria-required="${req}"` +
+        (this.getAttribute('aria') ? ` aria-label="${this.getAttribute('aria')}"` : '') + '></div></x-field>';
+    }
+  });
+  customElements.define('x-drop', class extends HTMLElement {
+    connectedCallback() {
+      const id = 'file' + n++;
+      this.attachShadow({mode: 'open'}).innerHTML =
+        `<div><label for="${id}">Choose a file or drop it here</label> 10MB size limit<input type="file" id="${id}"></div>`;
+    }
+  });
+  customElements.define('x-option', class extends HTMLElement {
+    connectedCallback() {
+      // role=option внутри, а подпись варианта снаружи, в slot: у самого варианта текста нет.
+      this.attachShadow({mode: 'open'}).innerHTML = '<div role="option"><slot></slot></div>';
+    }
+  });
+  // Город: поле на уровень глубже (элемент в shadow DOM другого элемента), варианты подгружаются.
+  customElements.define('x-city', class extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({mode: 'open'});
+      root.innerHTML = '<x-combo></x-combo><div class="menu"></div>';
+      const inner = root.querySelector('x-combo').attachShadow({mode: 'open'});
+      inner.innerHTML = '<label for="c">City<span>*</span></label><input id="c" role="combobox" aria-required="true">';
+      const input = inner.querySelector('input'), menu = root.querySelector('.menu');
+      input.addEventListener('input', () => setTimeout(() => {
+        menu.innerHTML = '';
+        for (const text of input.value ? [input.value + ', Idaho, United States', input.value + ', Armenia'] : []) {
+          const o = document.createElement('x-option'); o.textContent = text;
+          o.addEventListener('click', () => { window.picked = text; input.value = text; menu.innerHTML = ''; });
+          menu.appendChild(o);
+        }
+      }, 300));
+    }
+  });
+  customElements.define('x-button', class extends HTMLElement {
+    connectedCallback() {
+      this.attachShadow({mode: 'open'}).innerHTML = '<button type="button"><slot></slot></button>';
+      this.addEventListener('click', () => { window.next = true; });
+    }
+  });
+</script>
+</body></html>

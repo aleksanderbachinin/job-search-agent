@@ -143,6 +143,9 @@ def test_best_option_prefers_exact_city_then_prefix():
     assert lf.best_option(["Berlin, Germany"], "Yerevan") is None
     # Город есть, но в другой стране: лучше оставить поле владельцу, чем выбрать не тот.
     assert lf.best_option(["Moscow, Idaho, United States"], "Moscow, Russia") is None
+    # Список городов без стран: точное название подходит, но вариант со страной важнее.
+    assert lf.best_option(["Moscow region", "Moscow"], "Moscow, Russia") == 1
+    assert lf.best_option(["Moscow", "Moscow, Russia"], "Moscow, Russia") == 1
 
 
 def test_only_resume_words_make_a_resume_field():
@@ -259,6 +262,30 @@ def test_apply_target_prefers_ats_link_and_skips_job_boards_and_social_apply():
     assert lf.pick_apply_target(comeet)["id"] == "1"
     exit_ = [{"id": "0", "tag": "button", "text": "Exit application", "href": ""}]
     assert lf.pick_apply_target(exit_) is None
+
+
+def test_apply_target_skips_filters_submit_buttons_and_other_vacancies():
+    assert lf.pick_apply_target([{"id": "0", "tag": "button", "text": "Apply filters", "href": ""}]) is None
+    submit = {"id": "0", "tag": "button", "type": "submit", "text": "Apply", "href": "", "in_form": True}
+    assert lf.pick_apply_target([submit]) is None
+    other = {"id": "1", "tag": "a", "text": "Apply", "href": "https://acme.example/jobs/2"}
+    form = {"id": "2", "tag": "a", "text": "Apply", "href": "https://acme.example/jobs/1/apply"}
+    assert lf.pick_apply_target([other, form])["id"] == "1"  # на странице без полей: первая по порядку
+    assert lf.pick_apply_target([other, form], strict=True)["id"] == "2"
+    assert lf.pick_apply_target([other], strict=True) is None
+    button = {"id": "3", "tag": "button", "type": "button", "text": "Apply now", "href": ""}
+    assert lf.pick_apply_target([button])["id"] == "3"
+    assert lf.pick_apply_target([button], buttons=False) is None
+
+
+def test_what_counts_as_application_form():
+    search = field("Job search input", "combobox", name="Content.Keyword")
+    assert lf.form_level([search, search, field("")]) == 0
+    assert lf.form_level([field("Attach", "file")]) == 2
+    assert lf.form_level([field("First name"), field("Phone", "tel")]) == 2
+    assert lf.form_level([field("Name"), field("Email", "email")]) == 1  # может быть и подпиской на вакансии
+    assert lf.form_level([search, field("Email", "email")]) == 0
+    assert lf.form_level([field("Team"), field("Seniority")]) == 1
 
 
 def test_greenhouse_embed_by_gh_jid():
@@ -452,6 +479,127 @@ async def test_job_board_link_to_company_ats_is_followed_and_filled(page, tmp_pa
     assert res["outcome"] == "filled" and page.url.startswith("https://jobs.lever.co/")
     assert await page.locator("#name").input_value() == "Alexander Bachinin"
     assert await page.evaluate("window.submitted") is None
+
+
+VACANCY = {"title": "PM", "company": "Acme"}
+
+
+async def fill(page, tmp_path, url, llm=None):
+    return await lf.fill_page(page, url, profile=PROFILE, pdf=package(tmp_path), letter="Dear team",
+                              vacancy=VACANCY, llm=llm or FakeLLM())
+
+
+async def test_vacancy_page_with_site_search_leads_to_form_behind_apply(page, tmp_path):
+    """Delivery Hero 18.12: два поля поиска вакансий на странице описания приняты за форму отклика. Apply не
+    нажата, ни одно поле не заполнено, а в бот ушло «Всё заполнено». Сама форма лежит в shadow DOM."""
+    await serve(page, {
+        "https://careers.acme.example/job/1": (FIXTURES / "vacancy_with_search.html").read_text(encoding="utf-8"),
+        # Как у Delivery Hero: ссылка Apply ведёт на служебный адрес, тот переводит на ATS.
+        "https://careers.acme.example/Workflow?vacancyId=1":
+            '<script>location.replace("https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/1")</script>',
+        "https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/1":
+            (FIXTURES / "shadow_form.html").read_text(encoding="utf-8"),
+    })
+    llm = FakeLLM()
+    res = await fill(page, tmp_path, "https://careers.acme.example/job/1", llm)
+    assert res["outcome"] == "filled" and "oneclick-ui" in page.url
+    val = lambda sel: page.locator(f"{sel} input").input_value()  # noqa: E731
+    assert await val("#fn") == "Alexander" and await val("#ln") == "Bachinin"
+    assert await val("#em") == "a@example.com" and await val("#em2") == "a@example.com"
+    assert await val("#ph") == PROFILE["phone"] and await val("#li") == PROFILE["linkedin"]
+    assert await page.evaluate("window.picked") == "Yerevan, Armenia"
+    files = "id => document.getElementById(id).shadowRoot.querySelector('input').files.length"
+    assert await page.evaluate(files, "cv") == 1  # резюме в поле «Resume», а не в автозаполнение
+    assert await page.evaluate(files, "auto") == 0
+    assert await page.evaluate("window.next") is None and res["more_steps"]
+    assert res["left_for_owner"] == [] and "Resume *" in res["filled_fields"]
+
+
+async def test_site_search_alone_is_not_a_form(page, tmp_path):
+    html = (FIXTURES / "vacancy_with_search.html").read_text(encoding="utf-8").replace(">Apply</a>", ">More</a>")
+    await serve(page, {"https://careers.acme.example/job/1": html})
+    llm = FakeLLM()
+    res = await fill(page, tmp_path, "https://careers.acme.example/job/1", llm)
+    assert res["outcome"] == "no_form" and llm.calls == []
+
+
+JOB_ALERT = """<div><label for="n">Name</label><input id="n"><label for="e">Email for job alerts</label>
+<input id="e" type="email"></div>"""
+
+
+async def test_job_alert_signup_does_not_hide_the_form_behind_apply(page, tmp_path):
+    await serve(page, {
+        "https://acme.example/jobs/1": f'<h1>PM</h1><a href="https://acme.example/jobs/2">Apply</a>'
+                                       f'<a href="https://acme.example/jobs/1/apply">Apply now</a>{JOB_ALERT}',
+        "https://acme.example/jobs/1/apply": SIMPLE_FORM,
+        "https://acme.example/jobs/2": SIMPLE_FORM,
+    })
+    res = await fill(page, tmp_path, "https://acme.example/jobs/1")
+    assert res["outcome"] == "filled" and page.url.endswith("/jobs/1/apply")
+
+
+async def test_short_form_on_the_page_is_filled_not_left_for_another_vacancy(page, tmp_path):
+    # Форма из имени, почты и сообщения прямо на странице, рядом «Apply» на похожую вакансию: туда не уходим,
+    # а «Apply» самой формы её отправляет, нажимать нельзя.
+    await serve(page, {
+        "https://acme.example/jobs/1":
+            '<h1>PM</h1><a href="https://acme.example/jobs/2">Apply</a>'
+            '<form onsubmit="window.submitted = true; return false;"><label for="n">Full name</label><input id="n">'
+            '<label for="e">Email</label><input id="e"><label for="m">Message</label><textarea id="m"></textarea>'
+            '<button type="submit">Apply</button></form>',
+        "https://acme.example/jobs/2": SIMPLE_FORM,
+    })
+    res = await fill(page, tmp_path, "https://acme.example/jobs/1")
+    assert res["outcome"] == "filled" and page.url.endswith("/jobs/1")
+    assert await page.locator("#n").input_value() == "Alexander Bachinin"
+    assert await page.evaluate("window.submitted") is None
+
+
+async def test_apply_leads_to_ats_description_and_then_to_form(page, tmp_path):
+    await serve(page, {
+        "https://acme.example/jobs/1": '<h1>PM</h1><a href="https://jobs.smartrecruiters.com/Acme/1-pm">Apply</a>',
+        "https://jobs.smartrecruiters.com/Acme/1-pm":
+            '<h1>PM</h1><a href="https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/1">I\'m interested</a>',
+        "https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/1": SIMPLE_FORM,
+    })
+    res = await fill(page, tmp_path, "https://acme.example/jobs/1")
+    assert res["outcome"] == "filled" and "oneclick-ui" in page.url
+
+
+async def test_second_step_does_not_wander_to_another_vacancy(page, tmp_path):
+    await serve(page, {
+        "https://acme.example/jobs/1": '<h1>PM</h1><a href="https://acme.example/closed">Apply</a>',
+        "https://acme.example/closed": '<p>This job is closed. Similar jobs:</p><a href="https://acme.example/jobs/2">Apply</a>',
+        "https://acme.example/jobs/2": SIMPLE_FORM,
+    })
+    res = await fill(page, tmp_path, "https://acme.example/jobs/1")
+    assert res["outcome"] == "no_form" and page.url.endswith("/closed")
+
+
+async def test_bot_check_instead_of_form_is_blocked_not_missing(page, tmp_path):
+    await serve(page, {
+        "https://acme.example/jobs/1": '<iframe src="https://geo.captcha-delivery.com/captcha/?cid=1"></iframe>',
+        "https://geo.captcha-delivery.com/captcha/?cid=1": "<p>Slide to verify</p>",
+    })
+    res = await fill(page, tmp_path, "https://acme.example/jobs/1")
+    assert res["outcome"] == "blocked"
+
+
+async def test_form_where_nothing_was_filled_is_not_reported_as_filled(page, tmp_path):
+    await serve(page, {"https://acme.example/jobs/1": """<form><label for="a">Team</label><input id="a">
+        <label for="b">Seniority</label><input id="b"></form>"""})
+    res = await fill(page, tmp_path, "https://acme.example/jobs/1")
+    assert res["outcome"] == "empty" and res["filled_fields"] == []
+
+
+async def test_form_prefilled_by_site_counts_as_filled(page, tmp_path):
+    html = SIMPLE_FORM.replace('id="name"', 'id="name" value="A B"').replace('id="mail"', 'id="mail" value="a@b.c"')
+    html = html.replace('<label for="cv">Resume</label><input id="cv" type="file" onchange="window.uploaded = true">',
+                        '<label for="q">Why us?</label><input id="q">')
+    await serve(page, {"https://acme.example/jobs/1": html})
+    llm = FakeLLM(plan={"Why us?": ("answer", "")}, answers={"Why us?": "I built AI onboarding."})
+    res = await fill(page, tmp_path, "https://acme.example/jobs/1", llm)
+    assert res["outcome"] == "filled" and res["filled_fields"] == ["Why us?"] and not res["more_steps"]
 
 
 async def test_login_page_is_blocked_and_nothing_is_typed(page, tmp_path):

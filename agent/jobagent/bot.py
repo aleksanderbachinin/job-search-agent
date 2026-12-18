@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -14,7 +15,9 @@ from aiogram.types import BotCommand, CallbackQuery, InlineKeyboardMarkup, Messa
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from .cards import DETAILS_HEADER, SKIP_REASONS, STAGES, contact_url, render_full, render_stats, vacancy_url
-from .chrome import apply_url, can_offer, chrome_url, is_hh_vacancy, render_fill_started, render_queue, render_result
+from .chrome import (
+    apply_url, can_offer, chrome_url, is_hh_vacancy, mac_online, render_fill_started, render_queue, render_result,
+)
 from .db import Database, Vacancy
 from .facancy import SOURCE as FACANCY
 from .hirify import HirifyClient, HirifyError, tracker_id_from
@@ -34,6 +37,7 @@ HELP = """Я присылаю вакансии из ваших фильтров 
 ✉️ Подготовить сопроводительное письмо: то же для письма; если резюме уже готово, напишу под него и положу в ту же папку
 ✏️ Переделать под резюме или письмом: пересоберу его с вашей правкой
 🌐 Откликнуться через Chrome: поставлю отклик в очередь Mac, он заполнит форму этим резюме и письмом (чего ещё нет, сначала соберу); нажимаете «Отправить» вы. Если на Mac запуск по команде, очередь ждёт /fill. Кнопка остаётся и после раскрытия контакта; если формы компании в контакте нет, Chrome поищет ссылку на неё на площадке или странице вакансии, там ничего не нажимая. Для вакансий hh.ru кнопки нет: там вы откликаетесь сами
+🔁 Повторить ещё раз и 🗑 Удалить из очереди: кнопки под итогом заполнения формы. Удаление касается только очереди Chrome, карточка вакансии остаётся
 👤 Найти нанимающего менеджера: по нажатию поищу в LinkedIn, кто может отвечать за эту позицию, и пришлю ссылки на профили, до трёх человек. Сам никому не пишу. Кнопка остаётся и после отклика
 После отклика можно отметить интервью, оффер или отказ.
 ⏭ Пропуск с причиной «Не RU-компания» запомнит компанию: её следующие вакансии оценка увидит как иностранную команду.
@@ -140,6 +144,30 @@ def kb_queue(queue: list[dict], fill: dict | None) -> InlineKeyboardMarkup | Non
     return b.as_markup()
 
 
+def kb_chrome_result(job: dict) -> InlineKeyboardMarkup | None:
+    """Под итогом отклика через Chrome: повторить, а если форма не заполнена, ещё и удалить из очереди.
+    Запрос, который ещё ждёт, повторять незачем."""
+    if job.get("id") is None:  # сообщение о файлах пакета, запроса нет
+        return None
+    b = InlineKeyboardBuilder()
+    if job["status"] in ("filled", "failed"):
+        b.button(text="🔁 Повторить ещё раз", callback_data=f"cj:re:{job['id']}")
+    if job["status"] != "filled":
+        b.button(text="🗑 Удалить из очереди", callback_data=f"cj:rm:{job['id']}")
+    b.adjust(1)
+    return b.as_markup()
+
+
+def kb_chrome_job(label: str, action: str, job_id: int) -> InlineKeyboardMarkup:
+    """После нажатия под итогом: что сделано (label) и обратное действие: re (вернуть) или rm (удалить)."""
+    b = InlineKeyboardBuilder()
+    b.button(text=label, callback_data="nop")
+    text = "🔁 Повторить ещё раз" if action == "re" else "🗑 Удалить из очереди"
+    b.button(text=text, callback_data=f"cj:{action}:{job_id}")
+    b.adjust(1)
+    return b.as_markup()
+
+
 def kb_skip_reasons(v: Vacancy) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     for code, label in SKIP_REASONS.items():
@@ -219,7 +247,8 @@ class Notifier:
         """Итог отклика через Chrome ответом на карточку вакансии."""
         reply = ReplyParameters(message_id=v.tg_message_id, allow_sending_without_reply=True) if v.tg_message_id else None
         await self.bot.send_message(
-            self.owner_id, render_result(v, job), reply_parameters=reply, disable_web_page_preview=True
+            self.owner_id, render_result(v, job), reply_parameters=reply, disable_web_page_preview=True,
+            reply_markup=kb_chrome_result(job),
         )
 
     async def info(self, text: str) -> None:
@@ -287,8 +316,6 @@ def build_router(
         await message.answer(text)
 
     async def queue_view() -> tuple[str, InlineKeyboardMarkup | None]:
-        from datetime import UTC, datetime, timedelta
-
         queue, fill = await db.chrome_queue(), await db.chrome_fill()
         since = (datetime.now(UTC) - timedelta(days=1)).isoformat(timespec="seconds")
         text = render_queue(queue, await db.chrome_finished(since), await db.chrome_worker(), fill)
@@ -389,6 +416,66 @@ def build_router(
         await redraw(cb, v)
         await cb.answer(note)
 
+    async def enqueue(v: Vacancy, url: str) -> tuple[int, bool]:
+        """Запрос для Mac: сначала сборка того, чего не хватает, иначе Mac успеет забрать его без пакета."""
+        if package_runner is not None:
+            await package_runner.prepare(v)
+        job_id, new = await db.chrome_request(v.slug, url)
+        if new:
+            await db.log_event("chrome_requested", v.slug, job=job_id)
+        return job_id, new
+
+    async def queued_text(new: bool) -> str:
+        head = "Поставил в очередь" if new else "Уже в очереди"
+        if await db.chrome_fill() is not None:
+            return f"{head}: Mac заполнит форму вместе с остальными. Отправите вы."
+        if ((await db.chrome_worker()) or {}).get("trigger") == "manual":
+            n = sum(1 for j in await db.chrome_queue() if j["status"] == "requested")
+            return f"{head}, в очереди {n}. Заполнить все формы: /fill. Отправите вы."
+        return f"{head}: заполню форму, когда Mac и Chrome открыты. Отправите вы."
+
+    @router.callback_query(F.data.startswith("cj:"))
+    async def on_chrome_job(cb: CallbackQuery) -> None:
+        """Кнопки под итогом заполнения: cj:re повторить, cj:rm удалить из очереди."""
+        _, action, raw_id = cb.data.split(":")
+        job = await db.chrome_job(int(raw_id))
+        v = await db.get(job["slug"]) if job else None
+        if v is None or not chrome_button:
+            await cb.answer("Запрос не найден в базе" if chrome_button else "Отклик через Chrome не настроен на сервере",
+                            show_alert=True)
+            return
+        if action == "rm":
+            if await db.chrome_remove(job["id"]):
+                await db.log_event("chrome_removed", v.slug, job=job["id"])
+                answer = "Удалил из очереди. Карточка вакансии остаётся."
+            elif any(j["slug"] == v.slug for j in await db.chrome_queue()):
+                await cb.answer("Mac уже заполняет эту форму: дождитесь итога", show_alert=True)
+                return
+            else:
+                answer = "В очереди её уже нет"
+            markup = kb_chrome_job("🗑 Удалено из очереди", "re", job["id"])
+        else:
+            job_id, new = await enqueue(v, chrome_url(v) or job["url"])
+            waiting = [j for j in await db.chrome_queue() if j["status"] == "requested"]
+            mac = await db.chrome_worker()
+            if (new and len(waiting) == 1 and (mac or {}).get("trigger") == "manual"
+                    and await db.chrome_fill() is None):
+                # Повтор одной вакансии запускаем сразу. Если ждут и другие, решает владелец: /fill заполнит все.
+                await db.chrome_fill_start()
+                await db.log_event("chrome_fill", queued=1)
+                when = ("Mac начнёт в течение минуты" if mac_online(mac, datetime.now(UTC))
+                        else "Mac не на связи, начнёт, когда вы откроете крышку")
+                answer = f"Заполняю ещё раз: {when}. Отправите вы."
+            else:
+                answer = await queued_text(new)
+            markup = kb_chrome_job("⏳ Снова в очереди", "rm", job_id)
+        if cb.message is not None:
+            try:
+                await cb.message.edit_reply_markup(reply_markup=markup)
+            except TelegramAPIError:  # повторное нажатие: кнопки уже такие
+                pass
+        await cb.answer(answer[:200])
+
     @router.callback_query(F.data.startswith("cr:"))
     async def on_chrome(cb: CallbackQuery) -> None:
         """Отклик через Chrome: раскрыть контакт при нужде, найти форму, поставить запрос для Mac."""
@@ -420,22 +507,10 @@ def build_router(
                 show_alert=True,
             )
             return
-        if package_runner is not None:
-            # До запроса: иначе Mac успеет забрать его без пакета.
-            await package_runner.prepare(v)
-        job_id, new = await db.chrome_request(v.slug, url)
-        if new:
-            await db.log_event("chrome_requested", v.slug, job=job_id)
+        _, new = await enqueue(v, url)
         if revealed:
             await redraw(cb, v)
-        head = "Поставил в очередь" if new else "Уже в очереди"
-        if await db.chrome_fill() is not None:
-            text = f"{head}: Mac заполнит форму вместе с остальными. Отправите вы."
-        elif ((await db.chrome_worker()) or {}).get("trigger") == "manual":
-            n = sum(1 for j in await db.chrome_queue() if j["status"] == "requested")
-            text = f"{head}, в очереди {n}. Заполнить все формы: /fill. Отправите вы."
-        else:
-            text = f"{head}: заполню форму, когда Mac и Chrome открыты. Отправите вы."
+        text = await queued_text(new)
         if fallback:
             # Формы компании в контакте нет: владелец решил вести Chrome на площадку или страницу вакансии.
             text = f"Формы компании в контакте нет: Chrome поищет ссылку на неё на {host}, там ничего не нажмёт. {text}"

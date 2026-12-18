@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS packages (
 );
 
 -- Отклик через Chrome на Mac владельца: кнопка в боте ставит запрос, Mac забирает его через API и
--- заполняет форму. status: requested / claimed / building / filling / filled / failed.
+-- заполняет форму. status: requested / claimed / building / filling / filled / failed / removed (владелец
+-- удалил из очереди).
 -- url — страница отклика; attempts — сколько раз Mac брал запрос.
 CREATE TABLE IF NOT EXISTS chrome_jobs (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -534,6 +535,20 @@ class Database:
             (status, note, now_iso(), job_id),
         )
         await self.conn.commit()
+
+    async def chrome_remove(self, job_id: int) -> bool:
+        """Владелец удалил вакансию из очереди: её ждущие и неудачные запросы больше не показываются и Mac
+        их не получит. False: удалять нечего или Mac уже заполняет форму. Одним запросом: Mac не успеет
+        забрать запрос между проверкой и удалением."""
+        marks = ", ".join("?" * len(CHROME_TAKEN))
+        row = await self._write_returning(
+            "UPDATE chrome_jobs SET status = 'removed', updated_at = ?"
+            " WHERE slug = (SELECT slug FROM chrome_jobs WHERE id = ?) AND status IN ('requested', 'failed')"
+            f" AND NOT EXISTS (SELECT 1 FROM chrome_jobs t WHERE t.slug = chrome_jobs.slug AND t.status IN ({marks}))"
+            " RETURNING id",
+            (now_iso(), job_id, *CHROME_TAKEN),
+        )
+        return row is not None
 
     async def chrome_queue(self) -> list[dict[str, Any]]:
         """Запросы в работе и в очереди, старые первыми, с названием вакансии. building_package: резюме
