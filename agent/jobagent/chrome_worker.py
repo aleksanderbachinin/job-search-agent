@@ -52,6 +52,7 @@ from .claude_code import (
     load_result,
     suspended_sec,
 )
+from .chrome import SUBMITTED_MARK
 from .config import AGENT_DIR
 from .package import Contacts, Kind, PackageBuilder, PackageError
 from .package_eval import vacancy_from_detail
@@ -366,9 +367,11 @@ _SUBMIT_ITEM = re.compile(r"submit|отправ|кнопк", re.IGNORECASE)
 
 def outcome_of(result: dict[str, Any]) -> str:
     """Итог заполнения. «filled» без единого заполненного поля: не заполненная форма, а «empty». Проверяет
-    код, одинаково для обоих движков: «нечего оставить вам» ещё не значит «всё заполнено»."""
+    код, одинаково для обоих движков: «нечего оставить вам» ещё не значит «всё заполнено». Исключение: поля
+    уже заполнил сам сайт (prefilled)."""
     outcome = result.get("outcome") or "no_form"
-    return "empty" if outcome == "filled" and not result.get("filled_fields") else outcome
+    done = result.get("filled_fields") or result.get("prefilled")
+    return "empty" if outcome == "filled" and not done else outcome
 
 
 def short_note(result: dict[str, Any]) -> str:
@@ -384,7 +387,9 @@ def short_note(result: dict[str, Any]) -> str:
         note = f"Первый шаг заполнен, полей: {filled}. {rest}".strip()
         note += "\nФорма из нескольких шагов: после «Next» могут быть ещё вопросы."
     else:
-        note = rest or f"Всё заполнено, полей: {filled}."
+        done = (f"Всё заполнено, полей: {filled}." if filled else
+                f"Форму уже заполнил сам сайт, полей: {result.get('prefilled')}. Проверьте их.")
+        note = rest or done
     if foreign := result.get("wrong_language"):
         note += "\n⚠️ Ответ не на языке вопроса, перепишите перед отправкой: " + ", ".join(map(str, foreign)) + "."
     return note
@@ -394,8 +399,10 @@ FAILED_PREFIX = {
     "blocked": "Нужен вход или капча. ",
     "no_form": "Формы на странице нет. ",
     "empty": "Форма не заполнена: не нашёл полей отклика (имя, почта, резюме). Проверьте вкладку. ",
+    "closed": "Похоже, вакансия закрыта: сайт так пишет или открыл общий список вакансий. ",
+    "unsure": "«Apply» открыла другую вакансию или название не совпало: ничего не заполнял. Проверьте вкладку. ",
     # Сайт отправил отклик по кнопке, открывающей форму: владелец должен узнать об этом сразу.
-    "submitted": "⚠️ ОТКЛИК УЖЕ ОТПРАВЛЕН сайтом после нажатия кнопки открытия формы. Проверьте страницу. ",
+    "submitted": f"⚠️ {SUBMITTED_MARK} сайтом после нажатия кнопки открытия формы. Проверьте страницу. ",
 }
 
 

@@ -245,45 +245,103 @@ def test_sentences_with_invented_numbers_are_dropped():
 
 
 def test_apply_target_prefers_ats_link_and_skips_job_boards_and_social_apply():
+    def first(cands):
+        found = lf.apply_options(cands, lf.Known(["https://acme.example/jobs/pm"]))
+        return found[0][0]["id"] if found else None
+
     cands = [
         {"id": "0", "tag": "a", "text": "Apply with LinkedIn", "href": "https://www.linkedin.com/jobs/view/1"},
         {"id": "1", "tag": "button", "text": "Apply now", "href": ""},
         {"id": "2", "tag": "a", "text": "Откликнуться", "href": "https://jobs.ashbyhq.com/acme/x"},
     ]
-    assert lf.pick_apply_target(cands)["id"] == "2"
-    assert lf.pick_apply_target(cands[:2])["id"] == "1"
-    assert lf.pick_apply_target(cands[:1]) is None
-    assert lf.pick_apply_target([{"id": "3", "tag": "a", "text": "Apply", "href": "https://hh.ru/vacancy/1"}]) is None
+    assert first(cands) == "2"
+    assert first(cands[:2]) == "1"
+    assert first(cands[:1]) is None
+    assert first([{"id": "3", "tag": "a", "text": "Apply", "href": "https://hh.ru/vacancy/1"}]) is None
     # Ссылка на домене ATS без «Apply» (список вакансий Comeet) формой не считается.
     comeet = [
         {"id": "0", "tag": "a", "text": "Navigate to the job list", "href": "https://www.comeet.com/jobs/musegroup/FA.001"},
         {"id": "1", "tag": "button", "text": "APPLY FOR THIS JOB", "href": ""},
     ]
-    assert lf.pick_apply_target(comeet)["id"] == "1"
-    exit_ = [{"id": "0", "tag": "button", "text": "Exit application", "href": ""}]
-    assert lf.pick_apply_target(exit_) is None
+    assert first(comeet) == "1"
+    assert first([{"id": "0", "tag": "button", "text": "Exit application", "href": ""}]) is None
 
 
-def test_apply_target_skips_filters_submit_buttons_and_other_vacancies():
-    assert lf.pick_apply_target([{"id": "0", "tag": "button", "text": "Apply filters", "href": ""}]) is None
+def link(href, text="Apply", **kw):
+    return {"id": kw.pop("id", href[-3:]), "tag": "a", "text": text, "href": href, **kw}
+
+
+@pytest.mark.parametrize("page, href, expected", [
+    ("https://a.example/jobs/1", "https://a.example/jobs/1/apply", "own"),
+    ("https://a.example/jobs/1", "https://a.example/jobs/2", "other"),
+    ("https://a.example/jobs/1", "https://a.example/jobs/2/apply", "other"),
+    ("https://a.example/careers/product-manager", "https://a.example/careers/accountant", "other"),
+    ("https://a.example/careers/product-manager", "https://a.example/careers/application-form", "unknown"),
+    ("https://a.example/jobs/1", "https://a.example/jobs/form?job=1", "unknown"),
+    # Delivery Hero: номер вакансии в служебной ссылке Apply, ниже ссылки на похожие вакансии.
+    ("https://c.example/job/pm-in-dubai-jid-12146", "https://c.example/Workflow?workflowId=2c70&vacancyId=12146", "own"),
+    ("https://c.example/job/pm-in-dubai-jid-12146", "https://c.example/job/sr-pm-in-dubai-jid-10488", "other"),
+    ("https://c.example/job/35451/Director", "https://c.example/job/35462/Analyst", "other"),
+    # Номер компании в пути общий у всех её вакансий, источник перехода (from) ничего не говорит.
+    ("https://c.example/company/55555/job/67890", "https://ats.example/company/55555/job/67891", "unknown"),
+    ("https://c.example/job/67890", "https://ats.example/job/11111?from=67890&utm_campaign=67890", "unknown"),
+    ("https://a.example/", "https://jobs.lever.co/acme/1", "unknown"),
+])
+def test_link_belongs_to_this_vacancy_or_another(page, href, expected):
+    assert lf.link_relation(href, page) == expected
+
+
+@pytest.mark.parametrize("asked, opened, gone", [
+    ("https://apply.workable.com/acme/j/AAAAAAAA12/apply/", "https://apply.workable.com/acme/?not_found=true", True),
+    ("https://job-boards.greenhouse.io/acme/jobs/5436378008", "https://job-boards.greenhouse.io/acme?error=true", True),
+    ("https://a.example/jobs/1", "https://a.example/careers", True),
+    ("https://jobs.lever.co/acme/1b2c3d4e-0000-4000-8000-000000000000", "https://acme.example/careers", True),
+    ("https://a.example/jobs/product-manager", "https://a.example/en/jobs/product-manager/", False),
+    ("https://a.example/vacancies/12345", "https://a.example/vacancies/product-manager-12345?x=1", False),
+    ("https://lnkd.in/d-ACUx6M", "https://a.example/careers/pm", False),
+    ("https://a.example/jobs/12345", "https://jobs.lever.co/acme/1b2c3d4e-0000-4000-8000-000000000000", False),
+])
+def test_closed_vacancy_is_seen_by_redirect(asked, opened, gone):
+    assert lf.moved_away(asked, opened) is gone
+
+
+@pytest.mark.parametrize("ref, heading, same", [
+    ("Product Manager - talabat pro (Acquisition)", "Easy apply - Product Manager - talabat pro (Acquisition) - talabat", True),
+    ("Sr. Product Manager", "Senior Product Manager", True),
+    ("Product Manager", "Apply for Product Manager at Acme", True),
+    ("Product Manager", "Senior Product Manager, Payments", False),
+    ("Product Manager Growth", "Product Manager Payments", False),
+    ("Product Manager", "Careers at Acme", False),
+])
+def test_title_proves_the_same_vacancy(ref, heading, same):
+    assert lf.same_title(ref, heading, "Acme talabat") is same
+
+
+def test_apply_options_keep_to_this_vacancy():
+    here = lf.Known(pages=["https://a.example/jobs/1"])
+    ids = lambda cands, **kw: [c["id"] for c, _ in lf.apply_options(cands, here, **kw)]  # noqa: E731
+    assert ids([{"id": "0", "tag": "button", "text": "Apply filters", "href": ""}]) == []
     submit = {"id": "0", "tag": "button", "type": "submit", "text": "Apply", "href": "", "in_form": True}
-    assert lf.pick_apply_target([submit]) is None
-    other = {"id": "1", "tag": "a", "text": "Apply", "href": "https://acme.example/jobs/2"}
-    form = {"id": "2", "tag": "a", "text": "Apply", "href": "https://acme.example/jobs/1/apply"}
-    assert lf.pick_apply_target([other, form])["id"] == "1"  # на странице без полей: первая по порядку
-    assert lf.pick_apply_target([other, form], strict=True)["id"] == "2"
-    assert lf.pick_apply_target([other], strict=True) is None
+    assert ids([submit]) == []
+    other, own = link("https://a.example/jobs/2", id="1"), link("https://a.example/jobs/1/apply", id="2")
     button = {"id": "3", "tag": "button", "type": "button", "text": "Apply now", "href": ""}
-    assert lf.pick_apply_target([button])["id"] == "3"
-    assert lf.pick_apply_target([button], buttons=False) is None
+    assert ids([other, own, button]) == ["2"]  # своя ссылка есть: остальное не нужно
+    assert ids([other, button]) == ["3"]
+    assert ids([button], clicks=False) == []
+    # «apply» в имени хоста Workable есть у каждой вакансии, это не признак ссылки «Apply».
+    assert ids([link("https://apply.workable.com/acme/j/BBBBBBBBB1/", "Accountant", id="4"), button]) == ["3"]
+    # Якорь на этой же странице: рядом с полями он только прокручивает к ним.
+    assert ids([link("https://a.example/jobs/1#form", id="5")], clicks=False) == []
 
 
 def test_what_counts_as_application_form():
     search = field("Job search input", "combobox", name="Content.Keyword")
     assert lf.form_level([search, search, field("")]) == 0
     assert lf.form_level([field("Attach", "file")]) == 2
-    assert lf.form_level([field("First name"), field("Phone", "tel")]) == 2
-    assert lf.form_level([field("Name"), field("Email", "email")]) == 1  # может быть и подпиской на вакансии
+    assert lf.form_level([field("First name"), field("LinkedIn")]) == 2
+    assert lf.form_level([field("Full name", actions="Apply"), field("Email", actions="Apply")]) == 2
+    # Имя с почтой или телефоном бывает и у обратной связи: сначала поищем Apply.
+    assert lf.form_level([field("Имя", actions="Перезвоните мне"), field("Телефон", "tel")]) == 1
     assert lf.form_level([search, field("Email", "email")]) == 0
     assert lf.form_level([field("Team"), field("Seniority")]) == 1
 
@@ -334,7 +392,9 @@ class FakeLLM:
 
 
 @pytest.fixture
-async def page():
+async def page(monkeypatch):
+    monkeypatch.setattr(lf, "SCAN_PAUSES_MS", (150, 150))  # страницы местные, дорисовываться нечему
+    monkeypatch.setattr(lf, "SETTLE_MS", 50)
     if not shutil.which("google-chrome") and not Path("/Applications/Google Chrome.app").exists():
         pytest.skip("нет Google Chrome")
     from playwright.async_api import async_playwright
@@ -573,7 +633,216 @@ async def test_second_step_does_not_wander_to_another_vacancy(page, tmp_path):
         "https://acme.example/jobs/2": SIMPLE_FORM,
     })
     res = await fill(page, tmp_path, "https://acme.example/jobs/1")
-    assert res["outcome"] == "no_form" and page.url.endswith("/closed")
+    assert res["outcome"] == "closed" and page.url.endswith("/closed")
+
+
+def other(name):
+    return SIMPLE_FORM.replace("<h1>PM</h1>", f"<h1>{name}</h1>")
+
+
+A = "https://acme.example"
+SHORT = ('<form onsubmit="window.submitted = true; return false;"><label for="n">Full name</label><input id="n">'
+         '<label for="e">Email</label><input id="e"><label for="m">Message</label><textarea id="m"></textarea>'
+         '<button type="submit">Send</button></form>')
+ALERT = ('<footer><div><label for="an">Name</label><input id="an"><label for="ae">Email</label>'
+         '<input id="ae" type="email"><button type="button">Subscribe</button></div></footer>')
+CALLBACK = ('<footer><h3>Обсудить проект</h3><label>Имя<input id="cn"></label><label>Телефон<input id="ct" type="tel">'
+            '</label><button>Перезвоните мне</button></footer>')
+WORKABLE = "https://apply.workable.com/acme/j"
+# Что на страницах и чего ждём: итог и адрес, на котором остались. Чужая форма всегда названа «Accountant».
+WRONG_VACANCY = {
+    "closed workable job redirects to the list": (f"{WORKABLE}/AAAAAAAA12/", {
+        f"{WORKABLE}/AAAAAAAA12/apply/": '<script>location.replace("https://apply.workable.com/acme/?not_found=true")</script>',
+        "https://apply.workable.com/acme/?not_found=true": f'<h1>Acme jobs</h1><a href="{WORKABLE}/BBBBBBBB12/">Accountant</a>',
+        f"{WORKABLE}/BBBBBBBB12/apply/": other("Accountant"),
+    }, "closed", "not_found"),
+    "closed job redirects to careers with search": (f"{A}/jobs/1", {
+        f"{A}/jobs/1": '<script>location.replace("/careers")</script>',
+        f"{A}/careers": '<input aria-label="Job search"><input aria-label="Search by location"><h1>Open roles</h1>'
+                        '<a href="/jobs/2">Apply</a>',
+        f"{A}/jobs/2": other("Accountant"),
+    }, "closed", "/careers"),
+    "filled position lists similar jobs on ats": (f"{A}/jobs/1", {
+        f"{A}/jobs/1": '<h1>PM</h1><p>This position has been filled.</p><a href="https://jobs.lever.co/acme/2">Apply</a>',
+        "https://jobs.lever.co/acme/2": other("Accountant"),
+    }, "closed", "/jobs/1"),
+    "apply leads to closed page with similar apply button": (f"{A}/jobs/1", {
+        f"{A}/jobs/1": '<h1>PM</h1><a href="/closed">Apply</a>',
+        f"{A}/closed": '<p>Similar jobs:</p><button type="button" onclick="location.href=\'/jobs/2\'">Apply</button>',
+        f"{A}/jobs/2": other("Accountant"),
+    }, "no_form", "/closed"),
+    "apply leads to closed page with similar form link": (f"{A}/jobs/1", {
+        f"{A}/jobs/1": '<h1>PM</h1><a href="/closed">Apply</a>',
+        f"{A}/closed": '<p>Similar jobs:</p><a href="/jobs/2/apply">Apply</a>',
+        f"{A}/jobs/2/apply": other("Accountant"),
+    }, "no_form", "/closed"),
+    "only apply link leads to another title": (f"{A}/jobs/1", {
+        f"{A}/jobs/1": '<h1>PM</h1><h2>Similar</h2><a href="https://jobs.lever.co/acme/2">Apply</a>',
+        "https://jobs.lever.co/acme/2": other("Accountant"),
+    }, "unsure", "/acme/2"),
+}
+
+
+@pytest.mark.parametrize("case", WRONG_VACANCY)
+async def test_form_of_another_vacancy_is_never_filled(page, tmp_path, case):
+    """Ревью 18.12: переходы по Apply доводили до формы соседней вакансии из «похожих», и она заполнялась."""
+    url, routes, outcome, where = WRONG_VACANCY[case]
+    await serve(page, routes)
+    res = await fill(page, tmp_path, url)
+    assert (res["outcome"], res["filled_fields"]) == (outcome, []) and where in page.url
+    assert await page.locator("#name").count() == 0 or await page.locator("#name").input_value() == ""
+
+
+RIGHT_FORM = {
+    "similar job on workable above own apply": (f"{A}/jobs/1", {
+        f"{A}/jobs/1": f'<h1>PM</h1><a href="{WORKABLE}/BBBBBBBB12/">Accountant</a><a href="{WORKABLE}/AAAAAAAA12/">Apply</a>',
+        f"{WORKABLE}/AAAAAAAA12/apply/": SIMPLE_FORM, f"{WORKABLE}/BBBBBBBB12/apply/": other("Accountant"),
+    }, "AAAAAAAA12"),
+    "similar ats link first, own second": (f"{A}/jobs/1", {
+        f"{A}/jobs/1": '<h1>PM</h1><a href="https://jobs.lever.co/acme/2">Apply</a><a href="https://jobs.lever.co/acme/1">Apply</a>',
+        "https://jobs.lever.co/acme/2": other("Accountant"), "https://jobs.lever.co/acme/1": SIMPLE_FORM,
+    }, "/acme/1"),
+    "own apply is a button, similar are links": (f"{A}/jobs/1", {
+        f"{A}/jobs/1": '<h1>PM</h1><button type="button" onclick="location.href=\'/jobs/1/apply\'">Apply now</button>'
+                       '<h2>Similar</h2><a href="/jobs/2">Apply</a>',
+        f"{A}/jobs/1/apply": SIMPLE_FORM, f"{A}/jobs/2": other("Accountant"),
+    }, "/jobs/1/apply"),
+    "apply button and job alert signup": (f"{A}/jobs/1", {
+        f"{A}/jobs/1": '<h1>PM</h1><button type="button" onclick="location.href=\'/jobs/1/form\'">Apply now</button>' + ALERT,
+        f"{A}/jobs/1/form": SIMPLE_FORM,
+    }, "/jobs/1/form"),
+    "apply link without apply in address and job alert": (f"{A}/jobs/1", {
+        f"{A}/jobs/1": '<h1>PM</h1><a href="/Workflow?vacancyId=1">Apply</a>' + ALERT,
+        f"{A}/Workflow?vacancyId=1": SIMPLE_FORM,
+    }, "Workflow"),
+    "apply button and callback form": (f"{A}/jobs/1", {
+        f"{A}/jobs/1": '<meta charset="utf-8"><h1>PM</h1><button type="button" onclick="location.href=\'/jobs/1/form\'">'
+                       'Откликнуться</button>' + CALLBACK,
+        f"{A}/jobs/1/form": SIMPLE_FORM,
+    }, "/jobs/1/form"),
+    "text about received applications": (f"{A}/jobs/1", {
+        f"{A}/jobs/1": '<h1>PM</h1><a href="/jobs/1/apply">Apply</a>',
+        f"{A}/jobs/1/apply": SIMPLE_FORM.replace("<form", "<p>Once your application has been received, we will review it.</p><form"),
+    }, "/jobs/1/apply"),
+    "form without the title behind the only apply": (f"{A}/jobs/1", {
+        f"{A}/jobs/1": '<h1>PM</h1><a href="https://forms.example/to/abc">Apply</a>',
+        "https://forms.example/to/abc": other("Application form"),
+    }, "/to/abc"),
+}
+
+
+@pytest.mark.parametrize("case", RIGHT_FORM)
+async def test_form_of_this_vacancy_is_found(page, tmp_path, case):
+    url, routes, where = RIGHT_FORM[case]
+    await serve(page, routes)
+    res = await fill(page, tmp_path, url)
+    assert res["outcome"] == "filled" and where in page.url
+    assert await page.locator("#name").input_value() == "Alexander Bachinin"
+
+
+@pytest.mark.parametrize("extra", [
+    '<h2>Similar</h2><a href="/jobs/2/apply">Apply</a>',
+    '<h2>Similar</h2><a href="https://boards.greenhouse.io/acme/jobs/2">Apply</a>',
+    '<a href="#n">Apply now</a>',
+])
+async def test_short_form_on_the_vacancy_page_is_filled(page, tmp_path, extra):
+    await serve(page, {f"{A}/jobs/1": f"<h1>PM</h1>{SHORT}{extra}", f"{A}/jobs/2/apply": other("Accountant"),
+                       "https://boards.greenhouse.io/acme/jobs/2": other("Accountant")})
+    res = await fill(page, tmp_path, f"{A}/jobs/1")
+    assert res["outcome"] == "filled" and page.url.startswith(f"{A}/jobs/1")
+    assert await page.locator("#n").input_value() == "Alexander Bachinin"
+    assert await page.evaluate("window.submitted") is None
+
+
+async def test_own_short_form_is_not_left_for_a_page_that_does_not_name_the_vacancy(page, tmp_path):
+    # Заголовок за ссылкой ничего не говорит, а форма на своей странице уже есть: остаёмся с ней.
+    await serve(page, {f"{A}/jobs/1": f'<h1>PM</h1>{SHORT}<a href="https://boards.greenhouse.io/acme/jobs/2">Apply</a>',
+                       "https://boards.greenhouse.io/acme/jobs/2": other("Join our kitchen")})
+    res = await fill(page, tmp_path, f"{A}/jobs/1")
+    assert res["outcome"] == "filled" and page.url.startswith(f"{A}/jobs/1")
+
+
+async def test_apply_link_to_ats_description_that_opens_form_by_button(page, tmp_path):
+    # На первой странице рядом со ссылкой есть и кнопка, её не нажимали: нажатие остаётся для второй страницы.
+    await serve(page, {
+        f"{A}/jobs/1": '<h1>PM</h1><a href="https://www.comeet.com/jobs/acme/1">Apply</a><button type="button">Apply now</button>',
+        "https://www.comeet.com/jobs/acme/1": '<h1>PM</h1><button type="button" onclick="document.body.innerHTML='
+                                              "'<label>Full name<input id=name></label><label>E-mail<input></label>"
+                                              "<label>Resume<input type=file></label>'\">APPLY FOR THIS JOB</button>",
+    })
+    res = await fill(page, tmp_path, f"{A}/jobs/1")
+    assert res["outcome"] == "filled" and await page.locator("#name").input_value() == "Alexander Bachinin"
+
+
+async def test_submit_of_a_form_without_form_tag_is_never_pressed(page, tmp_path):
+    await serve(page, {f"{A}/jobs/1": """<h1>PM</h1><div><label for="n">Full name</label><input id="n"></div>
+        <div><label for="m">Message</label><textarea id="m"></textarea></div>
+        <div><button type="button" onclick="window.submitted = true">Apply</button></div>"""})
+    await fill(page, tmp_path, f"{A}/jobs/1")
+    assert await page.evaluate("window.submitted") is None
+
+
+async def test_lone_checkbox_before_apply_button_is_not_a_form(page, tmp_path):
+    # Авиасейлс: галочка «Verified» на странице вакансии, за ней кнопка «Откликнуться», форма на /apply.
+    await serve(page, {
+        f"{A}/jobs/1": '<meta charset="utf-8"><h1>PM</h1><label><input type="checkbox">Verified</label>'
+                       '<button type="button" onclick="location.href=\'/jobs/1/apply\'">Откликнуться</button>',
+        f"{A}/jobs/1/apply": SIMPLE_FORM,
+    })
+    assert (await fill(page, tmp_path, f"{A}/jobs/1"))["outcome"] == "filled"
+
+
+async def test_consent_checkbox_does_not_hide_the_fields_above_it(page, tmp_path):
+    # А здесь перед галочкой поля: «Apply» отправляет их, нажимать нельзя.
+    await serve(page, {f"{A}/jobs/1": """<h1>PM</h1><div><label for="n">Full name</label><input id="n"></div>
+        <label><input type="checkbox">I agree to the processing of personal data</label>
+        <button type="button" onclick="window.submitted = true">Apply</button>"""})
+    await fill(page, tmp_path, f"{A}/jobs/1")
+    assert await page.evaluate("window.submitted") is None
+
+
+async def test_apply_opens_modal_and_only_its_fields_are_filled(page, tmp_path):
+    modal = SIMPLE_FORM[SIMPLE_FORM.index("<form"):SIMPLE_FORM.index("</form>") + 7]
+    await serve(page, {f"{A}/jobs/1": '<meta charset="utf-8"><h1>PM</h1><button type="button" '
+                                      'onclick="window.f.style.display=\'block\'">Apply now</button>'
+                                      f'<div id="f" style="display:none">{modal}</div>{CALLBACK}'})
+    res = await fill(page, tmp_path, f"{A}/jobs/1")
+    assert res["outcome"] == "filled" and await page.locator("#name").input_value() == "Alexander Bachinin"
+    assert await page.locator("#cn").input_value() == "" and await page.locator("#ct").input_value() == ""
+
+
+async def test_site_that_submits_by_the_apply_button_is_reported(page, tmp_path):
+    await serve(page, {f"{A}/jobs/1": '<h1>PM</h1><button type="button" onclick="document.body.innerHTML='
+                                      '\'Thank you for applying\'">Apply now</button>'})
+    assert (await fill(page, tmp_path, f"{A}/jobs/1"))["outcome"] == "submitted"
+
+
+async def test_icon_button_does_not_take_the_page_text_for_its_caption(page, tmp_path):
+    await serve(page, {f"{A}/jobs/1": """<job-page><h1>PM</h1><p>Application deadline: soon</p>
+        <a href="/jobs/1/form">Apply now</a></job-page><script>
+        customElements.define('x-icon', class extends HTMLElement { connectedCallback() {
+          this.attachShadow({mode: 'open'}).innerHTML = '<button type="button" style="width:30px;height:30px"><slot></slot></button>'; }});
+        customElements.define('job-page', class extends HTMLElement { connectedCallback() {
+          this.attachShadow({mode: 'open'}).innerHTML = '<x-icon><svg width=10 height=10></svg></x-icon><slot></slot>'; }});
+        </script>"""})
+    await page.goto(f"{A}/jobs/1")
+    texts = [c["text"] for c in await page.evaluate(lf._CANDIDATES_JS)]
+    assert texts == ["Apply now"]
+
+
+async def test_cookie_banner_is_not_part_of_the_form(page, tmp_path):
+    banner = ('<div id="cookie-banner"><label><input type="checkbox" id="ess" required>Essential data processing</label>'
+              '<button>Save</button></div>')
+    await serve(page, {f"{A}/jobs/1": SIMPLE_FORM.replace("</body>", banner + "</body>")})
+    res = await fill(page, tmp_path, f"{A}/jobs/1")
+    assert res["outcome"] == "filled" and not await page.locator("#ess").is_checked()
+
+
+async def test_form_fully_restored_by_site_is_not_a_failure(page, tmp_path):
+    await serve(page, {f"{A}/jobs/1": """<h1>PM</h1><form><label for="n">Full name</label><input id="n" value="A B">
+        <label for="e">Email</label><input id="e" value="a@b.c"></form>"""})
+    res = await fill(page, tmp_path, f"{A}/jobs/1")
+    assert res["outcome"] == "filled" and res["filled_fields"] == [] and res["prefilled"] == 2
 
 
 async def test_bot_check_instead_of_form_is_blocked_not_missing(page, tmp_path):

@@ -500,14 +500,15 @@ class Database:
 
     async def chrome_requeue(self, job_id: int, counted: bool = True) -> str:
         """Возвращает взятый запрос в очередь; после CHROME_MAX_ATTEMPTS попыток он failed. Возвращает
-        новый статус. counted=False — попытка не считается: Mac упёрся в лимит подписки."""
+        новый статус. counted=False — попытка не считается: Mac упёрся в лимит подписки. Удалённый
+        владельцем запрос остаётся removed."""
         row = await self._write_returning(
             "UPDATE chrome_jobs SET attempts = attempts - ?, updated_at = ?,"
             " status = CASE WHEN ? AND attempts >= ? THEN 'failed' ELSE 'requested' END"
-            " WHERE id = ? RETURNING status",
+            " WHERE id = ? AND status != 'removed' RETURNING status",
             (0 if counted else 1, now_iso(), counted, CHROME_MAX_ATTEMPTS, job_id),
         )
-        return row["status"]
+        return row["status"] if row else "removed"
 
     async def chrome_claim(self, packages: bool = False) -> dict[str, Any] | None:
         """Самый старый запрос в статусе requested переходит в claimed и возвращается; иначе None.
@@ -529,12 +530,15 @@ class Database:
             row = await cur.fetchone()
         return dict(row) if row else None
 
-    async def chrome_update(self, job_id: int, status: str, note: str | None = None) -> None:
-        await self.conn.execute(
-            "UPDATE chrome_jobs SET status = ?, note = COALESCE(?, note), updated_at = ? WHERE id = ?",
-            (status, note, now_iso(), job_id),
+    async def chrome_update(self, job_id: int, status: str, note: str | None = None) -> bool:
+        """Новый статус запроса. False: владелец удалил запрос из очереди, и оживить его может только
+        итог filled (форма всё-таки заполнена, об этом стоит знать)."""
+        row = await self._write_returning(
+            "UPDATE chrome_jobs SET status = ?, note = COALESCE(?, note), updated_at = ?"
+            " WHERE id = ? AND (status != 'removed' OR ? = 'filled') RETURNING id",
+            (status, note, now_iso(), job_id, status),
         )
-        await self.conn.commit()
+        return row is not None
 
     async def chrome_remove(self, job_id: int) -> bool:
         """Владелец удалил вакансию из очереди: её ждущие и неудачные запросы больше не показываются и Mac

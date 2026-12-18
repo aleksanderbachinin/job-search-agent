@@ -16,7 +16,8 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from .cards import DETAILS_HEADER, SKIP_REASONS, STAGES, contact_url, render_full, render_stats, vacancy_url
 from .chrome import (
-    apply_url, can_offer, chrome_url, is_hh_vacancy, mac_online, render_fill_started, render_queue, render_result,
+    SUBMITTED_MARK, apply_url, can_offer, chrome_url, is_hh_vacancy, mac_online, render_fill_started, render_queue,
+    render_result,
 )
 from .db import Database, Vacancy
 from .facancy import SOURCE as FACANCY
@@ -144,13 +145,18 @@ def kb_queue(queue: list[dict], fill: dict | None) -> InlineKeyboardMarkup | Non
     return b.as_markup()
 
 
+def already_sent(job: dict) -> bool:
+    """Сайт отправил отклик сам, по кнопке открытия формы: повтор отправил бы его второй раз."""
+    return SUBMITTED_MARK in (job.get("note") or "")
+
+
 def kb_chrome_result(job: dict) -> InlineKeyboardMarkup | None:
     """Под итогом отклика через Chrome: повторить, а если форма не заполнена, ещё и удалить из очереди.
     Запрос, который ещё ждёт, повторять незачем."""
     if job.get("id") is None:  # сообщение о файлах пакета, запроса нет
         return None
     b = InlineKeyboardBuilder()
-    if job["status"] in ("filled", "failed"):
+    if job["status"] in ("filled", "failed") and not already_sent(job):
         b.button(text="🔁 Повторить ещё раз", callback_data=f"cj:re:{job['id']}")
     if job["status"] != "filled":
         b.button(text="🗑 Удалить из очереди", callback_data=f"cj:rm:{job['id']}")
@@ -158,12 +164,13 @@ def kb_chrome_result(job: dict) -> InlineKeyboardMarkup | None:
     return b.as_markup()
 
 
-def kb_chrome_job(label: str, action: str, job_id: int) -> InlineKeyboardMarkup:
+def kb_chrome_job(label: str, action: str, job: dict) -> InlineKeyboardMarkup:
     """После нажатия под итогом: что сделано (label) и обратное действие: re (вернуть) или rm (удалить)."""
     b = InlineKeyboardBuilder()
     b.button(text=label, callback_data="nop")
     text = "🔁 Повторить ещё раз" if action == "re" else "🗑 Удалить из очереди"
-    b.button(text=text, callback_data=f"cj:{action}:{job_id}")
+    if action == "rm" or not already_sent(job):
+        b.button(text=text, callback_data=f"cj:{action}:{job['id']}")
     b.adjust(1)
     return b.as_markup()
 
@@ -453,7 +460,7 @@ def build_router(
                 return
             else:
                 answer = "В очереди её уже нет"
-            markup = kb_chrome_job("🗑 Удалено из очереди", "re", job["id"])
+            markup = kb_chrome_job("🗑 Удалено из очереди", "re", job)
         else:
             job_id, new = await enqueue(v, chrome_url(v) or job["url"])
             waiting = [j for j in await db.chrome_queue() if j["status"] == "requested"]
@@ -468,7 +475,7 @@ def build_router(
                 answer = f"Заполняю ещё раз: {when}. Отправите вы."
             else:
                 answer = await queued_text(new)
-            markup = kb_chrome_job("⏳ Снова в очереди", "rm", job_id)
+            markup = kb_chrome_job("⏳ Снова в очереди", "rm", {"id": job_id})
         if cb.message is not None:
             try:
                 await cb.message.edit_reply_markup(reply_markup=markup)

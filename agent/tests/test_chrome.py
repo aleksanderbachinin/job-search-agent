@@ -1153,6 +1153,53 @@ async def test_form_without_a_single_filled_field_is_a_failure(tmp_path, outcome
     assert "Форма не заполнена" in reports[-1]["note"] and "Salary" in reports[-1]["note"]
 
 
+async def test_form_filled_by_the_site_itself_is_not_a_failure(tmp_path):
+    # Сайт восстановил черновик: вписывать нечего, но форма заполнена.
+    reports = []
+    cfg = cw.WorkerConfig(token="t", profile=PROFILE, applications_dir=tmp_path)
+    result = {"outcome": "filled", "filled_fields": [], "prefilled": 3, "left_for_owner": [], "note": ""}
+    await FakeWorker(cfg, worker_http(reports, ITEM), result=result).run_once()
+    assert reports[-1]["status"] == "filled" and "уже заполнил сам сайт, полей: 3" in reports[-1]["note"]
+
+
+@pytest.mark.parametrize("outcome, words", [("closed", "вакансия закрыта"), ("unsure", "другую вакансию")])
+def test_short_note_tells_why_form_was_left_empty(outcome, words):
+    assert words in cw.short_note({"outcome": outcome, "filled_fields": [], "left_for_owner": [], "note": "x"})
+
+
+def test_no_repeat_button_when_site_has_already_sent_the_application():
+    # Повтор нажал бы ту же кнопку, и отклик ушёл бы второй раз.
+    from jobagent.bot import kb_chrome_job, kb_chrome_result
+
+    note = cw.short_note({"outcome": "submitted", "filled_fields": [], "left_for_owner": []})
+    job = {"id": 1, "status": "failed", "note": note}
+    assert [d for _, d in buttons(kb_chrome_result(job))] == ["cj:rm:1"]
+    assert [d for _, d in buttons(kb_chrome_job("🗑 Удалено из очереди", "re", job))] == ["nop"]
+
+
+async def test_removal_between_read_and_write_of_status_wins(db, api, monkeypatch):
+    await shown(db, detail=detail(contact=contact(FORM)))
+    job_id, _ = await db.chrome_request(SLUG, FORM)
+    real = db.chrome_job
+
+    async def removed_right_after_read(i):
+        job = await real(i)
+        await db.chrome_remove(i)
+        return job
+
+    monkeypatch.setattr(db, "chrome_job", removed_right_after_read)
+    for status in ("requeue", "filling", "failed"):
+        await api.post(f"/chrome/jobs/{job_id}/status", headers=AUTH, json={"status": status})
+        assert (await real(job_id))["status"] == "removed"
+    assert api.sent == []
+
+
+def test_queue_summary_without_a_single_form():
+    from jobagent.chrome import render_fill_done
+
+    assert render_fill_done([]) == "Очередь Chrome пуста: заполнять было нечего."
+
+
 def test_avito_form_opens_frame_address_directly():
     # Форма Авито во фрейме с careers.avito.ru: на странице career.avito.com поле файла агенту не видно.
     uid = "d3eb6cec-008d-4fa7-9ca4-cf24b3793030"

@@ -59,6 +59,8 @@ TELEGRAM_HOST = re.compile(r"(^|\.)(t\.me|telegram\.me)$", re.IGNORECASE)
 # очередь (лимит подписки, Mac уснул посреди работы).
 WORKER_STATUSES = {"building", "filling", "filled", "failed", "requeue"}
 FINAL_STATUSES = {"filled", "failed"}
+# Так начинается заметка, когда сайт отправил отклик сам, по кнопке открытия формы: повтор под ней не предлагаем.
+SUBMITTED_MARK = "ОТКЛИК УЖЕ ОТПРАВЛЕН"
 ABANDONED = "Mac несколько раз брал запрос и не довёл до конца. Нажмите кнопку ещё раз."
 
 # Поля вакансии, которые уходят на Mac: всё для пакета и формы, без служебного.
@@ -272,16 +274,18 @@ def chrome_router(db: Database, token: str, notify: Notify, info: Info | None = 
         note = (body.note or "")[:3000] or None
         if job["status"] in FINAL_STATUSES:
             return {"ok": True}  # ответ на прошлую отправку итога потерялся в туннеле, в бот уже писали
-        if job["status"] == "removed" and body.status != "filled":
-            return {"ok": True}  # владелец удалил запрос из очереди: опоздавший статус его не возвращает
+        # Владелец мог удалить запрос из очереди, в том числе прямо сейчас: опоздавший статус его не возвращает
+        # (это проверяет сам запрос к базе), кроме итога «форма заполнена».
         new = body.status
         if new == "requeue":
             new = await db.chrome_requeue(job_id, body.counted)
             if new == "failed":
                 note = note or ABANDONED
                 await db.chrome_update(job_id, new, note)
-        else:
-            await db.chrome_update(job_id, new, note)
+        elif not await db.chrome_update(job_id, new, note):
+            new = "removed"
+        if new == "removed":
+            return {"ok": True}
         await db.log_event(f"chrome_{new if new in FINAL_STATUSES else body.status}", job["slug"], job=job_id)
         # О возврате в очередь пишем, только если Mac назвал причину, которую владельцу важно знать.
         if (new in FINAL_STATUSES or (new == "requested" and note)) and (v := await db.get(job["slug"])) is not None:
@@ -398,6 +402,8 @@ def render_fill_started(queue: list[dict[str, Any]], worker: dict[str, Any] | No
 
 
 def render_fill_done(finished: list[dict[str, Any]]) -> str:
+    if not finished:  # последний ждавший отклик удалили из очереди
+        return "Очередь Chrome пуста: заполнять было нечего."
     filled = sum(1 for j in finished if j["status"] == "filled")
     failed = len(finished) - filled
     return (f"Очередь Chrome разобрана: заполнено {filled}, не получилось {failed}. "
