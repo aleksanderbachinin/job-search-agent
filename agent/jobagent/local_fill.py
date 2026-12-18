@@ -74,6 +74,7 @@ class Field:
     group: str = ""  # вопрос, к которому относится галочка из группы (несколько галочек с одним name)
     hint: str = ""  # пояснение к полю со страницы (aria-describedby): что именно просят
     actions: str = ""  # кнопки формы, где стоит поле («Apply», «Subscribe»): для чего эта форма
+    section: str = ""  # последний заголовок перед полем («Contact us», «Apply for this job»)
 
 
 @dataclass(frozen=True)
@@ -402,7 +403,7 @@ _ATS_FORMS = [
     (_re(r"^(https?://[^/]+\.recruitee\.com/o/[^/?#]+)/?(?:[?#].*)?$"), "{0}/c/new"),
 ]
 _APPLY_TEXT = _re(
-    r"\bapply\b|application|откликнуться|^\s*отклик|подать (заявку|отклик)|\brespond\b|^\s*i.?m interested\s*$"
+    r"\bapply\b|\bapplication\b|откликнуться|^\s*отклик|подать (заявку|отклик)|\brespond\b|^\s*i.?m interested\s*$"
 )
 _NOT_OPEN = _re(r"exit|close|cancel|withdraw|back to|filter|выйти|закрыть|отмен|назад|вернуться|фильтр")
 _APPLY_PATH = _re(r"apply|application|job_app|/c/new|respond|otklik|oneclick")
@@ -419,7 +420,16 @@ _CAPTCHA_FRAME = _re(r"recaptcha|hcaptcha|turnstile|captcha|challenges\.cloudfla
 _BOT_CHECK_FRAME = _re(r"captcha-delivery\.com|challenges\.cloudflare\.com")  # проверка вместо самой страницы
 _SEARCH_FIELD = _re(r"\bsearch\b|\bkeywords?\b|поиск|ключевые слова")
 _SUBMIT_FORM = _re(r"submit|\bapply\b|^\s*send\b|отправить|откликнуться")
-_SEND_ONLY = _re(r"^\s*(send|отправить)\s*$")  # такая кнопка бывает и у обратной связи
+# Кнопка именно отклика. «Submit», «Send», «Отправить заявку» бывают и у обратной связи.
+_APPLICATION_ACTION = _re(
+    r"\bapply\b|submit (my |your |the |an? )?(job )?application|send (my |your )?(application|resume|cv)|откликнуться"
+    r"|отправить (отклик|резюме|анкету)"
+)
+_TRAP_FIELD = _re(r"bot-?check|honeypot|access-?key|leave (this )?(field )?(blank|empty)|не заполняйте")
+_APPLICATION_SECTION = _re(
+    r"\bapply\b|\bapplication\b|\bresume\b|\bcv\b|join (us|our|the team)|отклик|резюме|анкет|ваканси|данные о себе"
+)
+_APPLICATION_FIELD = _re(r"cover\s*letter|resume|résumé|\bcv\b|portfolio|резюме|сопроводит|портфолио")
 _SIDE_ACTION = _re(
     r"subscri|sign me up|notify|alert|newsletter|call\s?back|call me|подпис|уведом|рассылк|перезвон|звонок|консультац"
 )
@@ -427,7 +437,7 @@ _NEXT_STEP = _re(r"^\s*(next|next step|continue|save (and|&) continue|далее
 MAX_HOPS = 3  # описание на сайте компании → описание на её ATS → форма
 SETTLE_MS = 800
 SCAN_PAUSES_MS = (3000, 6000)  # сколько ждать форму, которая дорисовывается после загрузки
-MAX_TRIES = 3  # сколько ссылок «Apply» со страницы открыть, когда по адресу не понять, какая из них своя
+MAX_LINKS = 2  # сколько ссылок «Apply» со страницы открыть, когда по адресу не понять, какая из них своя
 
 
 def ats_form_url(url: str) -> str:
@@ -460,7 +470,9 @@ def _is_board(url: str) -> bool:
 # ---------- та ли это вакансия ----------
 
 _UUID = _re(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-_JOB_PARAM = _re(r"^(gh_)?jid$|job|vacanc|position|opening|requisition")
+_JOB_PARAM = _re(r"^(p|v|r)?id$|jid$|[_-]id$|job|vacanc|position|opening|requisition")
+_NOT_JOB_PARAM = _re(r"company|client|\borg|account|user|session|visitor|lang|locale|board")
+_COMPANY_SEGMENT = _re(r"^(compan(y|ies)|employers?|org(anization)?s?|clients?|accounts?|publishers?|kompanii)$")
 _TRACKING_PARAM = _re(r"^utm_|^from$|ref|source|src|campaign")
 _FORM_SEGMENT = _re(r"(^|[-_])(form|apply|application|respond|response|otklik|candidate)s?($|[-_])|oneclick|^c$")
 _FORM_TAIL = _re(r"^(apply|application|form|respond|response|otklik|c|new)$")
@@ -468,15 +480,19 @@ _LISTING = _re(
     r"^(careers?|jobs?|vacanc(y|ies)|positions?|openings?|open-(positions|roles|jobs)|join(-us)?|search|index(\.html?)?"
     r"|not-?found|404|vakansii|karera|rabota|team|company|about(-us)?|[a-z]{2}(-[a-z]{2})?)$"
 )
+_NOT_FOUND = _re(r"^(not-?found|404)$")
 _CLOSED_TEXT = _re(
-    r"(job|position|vacancy|role|opening)( you \w+( \w+){0,4})? (is|has been|was) (now |already )?(closed|filled|expired|archived"
+    r"(job|position|vacancy|role|opening)( you \w+( \w+){0,4})? (is|has been|has|was) (now |already )?(closed|filled|expired|archived"
     r"|removed|no longer)|no longer (accepting applications|available|open|active)|applications are (now )?closed"
     r"|ваканси\w+ (уже |больше )?(закрыт|в архиве|не ?актуальн|не активн|снят|удален)"
 )
+_CLOSED_CONDITION = _re(r"\b(until|when|once|if|before|unless|пока|если|когда|как только)\b[^.!?]{0,40}$")
 _TITLE_NOISE = set(
     "apply application applications easy now for at the of a an to job jobs career careers vacancy position opening role "
     "form we are hiring join us our team in on and with remote hybrid onsite full part time m f d w x all genders "
-    "вакансия вакансии отклик откликнуться на в и к для работа форма анкета карьера удаленно удалённо".split()
+    "portal details page online submit your information personal candidate resume cv start here new "
+    "вакансия вакансии отклик откликнуться на в и к для работа форма анкета карьера удаленно удалённо кандидата "
+    "отправить резюме архиве компании компанию".split()
 )
 _TITLE_ALIASES = {"sr": "senior", "jr": "junior", "mgr": "manager"}
 _SENIORITY = {"senior", "junior", "lead", "head", "director", "principal", "staff", "intern", "chief", "vp", "group",
@@ -489,6 +505,18 @@ _ROLE_WORD = _re(
     r"|менеджер|инженер|разработчик|дизайнер|аналитик|бухгалтер|директор|руководител|специалист|продакт|архитектор"
     r"|редактор|маркетолог|юрист|оператор|эксперт|стаж[её]р|владелец"
 )
+# Заголовок раздела о должности («Meet your manager», «Что делает менеджер?») её не называет.
+_NOT_TITLE = _re(r"\?|^\W*(about|meet|your|why|what|who|how|our|о|об|про|почему|что|кто|как|наш\w*|заполни\w*)\b")
+
+
+def _route(url: str) -> tuple[str, str, str]:
+    """Хост, путь и параметры. У приложений на одной странице адрес вакансии стоит после решётки: /#/jobs/1."""
+    u = urlparse(url or "")
+    path, query = u.path, u.query
+    if u.fragment.startswith(("/", "!/")):
+        tail, _, more = u.fragment.lstrip("!").partition("?")
+        path, query = path.rstrip("/") + tail, "&".join(x for x in (query, more) if x)
+    return (u.hostname or "").lower(), path, query
 
 
 def _segments(path: str) -> list[str]:
@@ -515,41 +543,61 @@ def _ids_in(text: str) -> list[str]:
     return found
 
 
-def _url_ids(url: str) -> set[str]:
-    u = urlparse(url)
-    values = [v for k, v in parse_qsl(u.query) if not _TRACKING_PARAM.search(k)]
-    return {x for part in [u.path, *values] for x in _ids_in(part)}
+def _params(url: str) -> dict[str, str]:
+    return {k.casefold(): v.casefold() for k, v in parse_qsl(_route(url)[2]) if not _TRACKING_PARAM.search(k)}
 
 
 def _job_params(url: str) -> dict[str, str]:
-    return {k.casefold(): v for k, v in parse_qsl(urlparse(url).query)
-            if _JOB_PARAM.search(k) and not _TRACKING_PARAM.search(k)}
+    return {k: v for k, v in _params(url).items() if _JOB_PARAM.search(k) and not _NOT_JOB_PARAM.search(k)}
 
 
-def _job_key(url: str) -> str | None:
-    """Номер самой вакансии: из параметра (gh_jid, vacancyId) или последний в пути. Раньше в пути бывает
-    номер компании, он общий у всех её вакансий."""
-    in_query = [x for v in _job_params(url).values() for x in _ids_in(v)]
-    return (in_query or _ids_in(urlparse(url).path) or [None])[-1]
+def _path_key(url: str) -> str | None:
+    """Номер самой вакансии: последний в пути. Номер сразу после company или employers это номер компании,
+    он общий у всех её вакансий."""
+    parts, key = _segments(_route(url)[1]), None
+    for i, part in enumerate(parts):
+        if not (i and _COMPANY_SEGMENT.search(parts[i - 1])):
+            key = (_ids_in(part) or [key])[-1]
+    return key
+
+
+def _has_key(key: str, value: str) -> bool:
+    """Номер стоит в значении целиком, хотя бы внутри служебного кода: OGWOGJGLOBAL3545EXTERNAL."""
+    return key in _ids_in(value) or (key.isdigit() and key in re.findall(r"\d+", value))
 
 
 def link_relation(href: str, page: str) -> str:
     """Куда ведёт ссылка со страницы вакансии: own (эта же вакансия или её форма), other (соседняя вакансия
     этого сайта) или unknown: по адресу не понять, решает название на открытой странице."""
-    key = _job_key(page)
-    if key and key in _url_ids(href):
+    (host, path, _), (its_host, its_path, _) = _route(page), _route(href)
+    here, there = _core(path), _segments(its_path)
+    mine, its = _job_params(page), _job_params(href)
+    same_host = host == its_host
+
+    for k in mine.keys() & its.keys():  # один параметр с разным номером: соседняя вакансия
+        if same_host and mine[k] != its[k]:
+            return "other"
+    strong = [v for v in mine.values() if _ids_in(v) or same_host]
+    if any(v in its.values() for v in strong):
         return "own"
-    if _host(href) != _host(page):
-        return "unknown"
-    here, there = _core(urlparse(page).path), _segments(urlparse(href).path)
-    if not here:
+    if key := _path_key(page):
+        if any(_has_key(key, v) for v in its.values()):
+            return "own"
+        if _path_key(href) == key:
+            # Номер общий, а дальше пути разошлись на именах: это может быть номер раздела, а не вакансии.
+            apart = next(((x, y) for x, y in zip(here, there) if x != y), None)
+            named = (same_host and apart and len(here) == len(there) and key not in _ids_in(" ".join(apart))
+                     and not any(_FORM_SEGMENT.search(x) for x in there) and apart[0] == here[-1])
+            return "unknown" if named else "own"
+        if same_host and key.isdigit() and any(re.search(r"\d{3,}", v) for v in its.values()):
+            return "other"
+    if not same_host or not here:
         return "unknown"
     if there[:len(here)] == here:
         if rest := there[len(here):]:
             return "own" if _FORM_SEGMENT.search(rest[0]) and not _LISTING.search(here[-1]) else "unknown"
-        mine, its = _job_params(page), _job_params(href)
-        if its and its != mine:
-            return "other" if mine else "unknown"
+        if its.keys() - mine.keys() or mine.keys() - its.keys():
+            return "unknown"
         return "own"
     i = next((i for i, (x, y) in enumerate(zip(here, there)) if x != y), None)
     if i is None:  # ссылка на раздел выше: список вакансий
@@ -558,106 +606,158 @@ def link_relation(href: str, page: str) -> str:
     return "other" if 0 < i == vacancy and not _FORM_SEGMENT.search(there[i]) else "unknown"
 
 
+def _is_listing(url: str) -> bool:
+    """Главная или общий список вакансий: такая страница не об одной вакансии."""
+    parts = _core(_route(url)[1])
+    return not _job_params(url) and (not parts or bool(_LISTING.search(parts[-1])))
+
+
 def moved_away(asked: str, opened: str) -> bool:
     """Сайт перевёл с адреса вакансии на общий список или главную: так ATS и сайты компаний отвечают на
-    закрытую вакансию. Короткая ссылка без номера вакансии ничего такого не говорит."""
-    key, core, there = _job_key(asked), _core(urlparse(asked).path), _segments(urlparse(opened).path)
-    if (key and key in _url_ids(opened)) or not core or _LISTING.search(core[-1]) or urlparse(opened).fragment:
+    закрытую вакансию. Короткая ссылка (lnkd.in) ничего такого не говорит."""
+    (host, path, _), (its_host, its_path, _) = _route(asked), _route(opened)
+    key, core, there = _path_key(asked), _core(path), _segments(its_path)
+    if there and _NOT_FOUND.search(there[-1]):
+        return True
+    if not core or _is_listing(asked) or _job_params(opened) or there[:len(core)] == core:
         return False
-    if _host(asked) != _host(opened):
-        return bool(key) and (not there or bool(_LISTING.search(there[-1])))
-    return (len(there) < len(core) and there == core[:len(there)]) or bool(there and there != core
-                                                                           and _LISTING.search(there[-1]))
+    if key and key in _ids_in(its_path):
+        return False
+    if host != its_host:
+        return bool(key) and len(core) > 1 and _is_listing(opened)
+    return (len(there) < len(core) and there == core[:len(there)]) or _is_listing(opened)
+
+
+def says_closed(text: str) -> bool:
+    """На странице написано, что вакансия закрыта. «Открыта, пока место не занято» не считается."""
+    return any(not _CLOSED_CONDITION.search(text[max(0, m.start() - 60):m.start()]) for m in _CLOSED_TEXT.finditer(text))
+
+
+def _title_list(text: str, company: str = "") -> list[str]:
+    skip = _TITLE_NOISE | set(re.findall(r"\w+", company.casefold()))
+    words = (_TITLE_ALIASES.get(w, w) for w in re.findall(r"\w+", text.casefold()))
+    return [w for w in words if w not in skip and not w.isdigit()]
 
 
 def _title_words(text: str, company: str = "") -> set[str]:
-    skip = _TITLE_NOISE | set(re.findall(r"\w+", company.casefold()))
-    words = (_TITLE_ALIASES.get(w, w) for w in re.findall(r"\w+", text.casefold()))
-    return {w for w in words if w not in skip}
+    return set(_title_list(text, company))
 
 
 def same_title(ref: str, heading: str, company: str = "") -> bool:
-    """Заголовок страницы называет ту же вакансию: слова те же, не считая служебных и названия компании."""
-    words = _title_words(heading, company)
-    return bool(words) and words == _title_words(ref, company)
+    """Заголовок страницы называет ту же вакансию: слова те же, не считая служебных и названия компании.
+    Скобки в конце названия часто дописывает Hirify («(Subscription)»), на сайте их может не быть."""
+    words, text = _title_words(heading, company), ref
+    while words:
+        if words == _title_words(text, company):
+            return True
+        shorter = re.sub(r"\s*\([^()]*\)\s*$", "", text)
+        if shorter == text:
+            return False
+        text = shorter
+    return False
+
+
+def names_a_job(heading: str) -> bool:
+    """Похоже на название вакансии, а не на раздел описания."""
+    return bool(_ROLE_WORD.search(heading)) and not _NOT_TITLE.search(heading) and len(heading.split()) <= 16
+
+
+def _refined(ref: str, heading: str, company: str) -> bool:
+    """Название то же, дальше через знак уточнение: «Product Manager, Berlin». «Product Marketing Manager»
+    и «Senior Product Manager, Payments» это другие вакансии."""
+    first = re.split(r"\s[-–—|·:@]\s|[,(|]", heading)[0]
+    return same_title(ref, first, company)
 
 
 def title_relation(refs: list[str], headings: list[str], company: str = "") -> str:
-    """same: страница этой вакансии; close: название отличается уточнением (город, команда); other: названа
+    """same: страница этой вакансии; close: то же название с уточнением (город, команда); other: названа
     другая должность; none: заголовки о вакансии ничего не говорят («Application form»)."""
-    out = "none"
-    for h in headings:
-        words = _title_words(h, company)
-        for ref in refs:
-            mine = _title_words(ref, company)
-            if not mine or not words:
-                continue
-            if words == mine:
-                return "same"
-            extra = words ^ mine
-            if (words < mine or mine < words) and not extra & _SENIORITY and (words & mine):
-                out = "close"
-        if out == "none" and words and refs and _ROLE_WORD.search(h):
-            out = "other"
-    return out
+    if any(same_title(ref, h, company) for h in headings for ref in refs):
+        return "same"
+    if any(_refined(ref, h, company) for h in headings for ref in refs):
+        return "close"
+    return "other" if refs and any(names_a_job(h) for h in headings) else "none"
 
 
 @dataclass
 class Known:
-    """Что известно о вакансии, на которую откликаемся: её страницы, названия и компания."""
+    """Что известно о вакансии, на которую откликаемся: её страницы, названия, компания и уже проверенные
+    ссылки. own_title: название взято с самой страницы вакансии, значит, за «Apply» оно должно совпасть."""
 
     pages: list[str]
     titles: list[str] = field(default_factory=list)
     company: str = ""
+    own_title: bool = False
+    tried: set[str] = field(default_factory=set)
 
     def relation(self, href: str) -> str:
         found = {link_relation(href, p) for p in self.pages}
         return next((x for x in ("own", "other") if x in found), "unknown")
+
+    def about(self, *headings: str) -> str:
+        return title_relation(self.titles, [h for h in headings if h], self.company)
 
 
 def _is_link(c: dict[str, Any]) -> bool:
     return c.get("tag") == "a" and (c.get("href") or "").startswith("http")
 
 
+def _is_anchor(href: str) -> bool:
+    fragment = urlparse(href).fragment
+    return ("#" in href) and not fragment.startswith(("/", "!/"))
+
+
+def _link_id(href: str) -> str:
+    """Две ссылки на одну форму отличаются только меткой (?pos=top): для нас это одна ссылка."""
+    host, path, _ = _route(href)
+    return f"{host}{path.rstrip('/')}?{sorted(_job_params(href).items())}"
+
+
+def _opens_form(c: dict[str, Any]) -> bool:
+    """«Apply» по тексту или адресу. Вакансия «Application Engineer» в списке сюда не относится."""
+    text, href = c.get("text") or "", c.get("href") or ""
+    if _SOCIAL_APPLY.search(text) or _NOT_OPEN.search(text):
+        return False
+    if _APPLY_TEXT.search(text):
+        return bool(re.search(r"\bapply\b|отклик", text, re.IGNORECASE)) or not _ROLE_WORD.search(text)
+    # «apply» ищем в пути: в имени хоста apply.workable.com оно есть у каждой вакансии.
+    return bool(_is_link(c) and ATS_HOSTS.search(_host(href)) and _APPLY_PATH.search(urlparse(href).path))
+
+
 def apply_options(candidates: list[dict[str, Any]], known: Known, clicks: bool = True,
                   sure: bool = True) -> list[tuple[dict[str, Any], str]]:
     """Что открыть, чтобы попасть на форму этой вакансии, по порядку, и отношение ссылки к вакансии.
 
-    Если есть ссылка этой вакансии (own), остальные не нужны. Ссылки на соседние вакансии не предлагаются
-    никогда. Если по адресу не понять (unknown), ссылку можно открыть, но форму за ней заполнять только
-    после проверки названия. Кнопка одна, последняя: нажатие в отличие от перехода не отменить.
-    sure: страница точно этой вакансии. Иначе («вакансия закрыта, вот похожие») годятся только own.
+    Своя ссылка (own) решает всё, остальные не нужны. Соседние вакансии не предлагаются никогда: ни по
+    адресу, ни по заголовку над кнопкой (about). Если по адресу не понять (unknown), ссылку можно открыть,
+    но форму за ней заполнять только после проверки названия. Раньше идёт то, что стоит под названием этой
+    вакансии; при равенстве ссылки, потом кнопка: нажатие в отличие от перехода не отменить.
+    sure: страница об этой вакансии. На общем списке годится только кнопка под её названием.
     clicks: можно ли нажимать. Кнопка своей формы (in_form) её отправляет, такая не подходит никогда."""
-    links: dict[str, tuple[dict[str, Any], str]] = {}
-    button = None
+    links: dict[str, tuple[dict[str, Any], str, str]] = {}
+    buttons: list[tuple[dict[str, Any], str, str]] = []
     for c in candidates:
-        text, href = c.get("text") or "", c.get("href") or ""
-        if _SOCIAL_APPLY.search(text) or _NOT_OPEN.search(text):
+        href = c.get("href") or ""
+        if not _opens_form(c) or (_is_link(c) and _is_board(href)):
             continue
-        if _is_link(c):
-            if _is_board(href):
-                continue
-            on_page = any(_same_page(href, p) for p in known.pages)
-            if on_page and "#" in href:  # якорь: прокручивает к форме или открывает её скриптом
-                if _APPLY_TEXT.search(text) and button is None:
-                    button = c
-                continue
-            # «apply» ищем в пути: в имени хоста apply.workable.com оно есть у каждой вакансии.
-            if on_page or not (_APPLY_TEXT.search(text) or (
-                    ATS_HOSTS.search(_host(href)) and _APPLY_PATH.search(urlparse(href).path))):
-                continue
+        about = known.about(c.get("about") or "")
+        on_page = _is_link(c) and any(_same_page(href, p) for p in known.pages)
+        if _is_link(c) and not (on_page and _is_anchor(href)):
             relation = known.relation(href)
-            if relation == "own" or (relation == "unknown" and sure):
-                links.setdefault(href.split("#")[0].rstrip("/"), (c, relation))
-        elif _APPLY_TEXT.search(text) and not c.get("in_form") and button is None:
-            button = c
-    own = [x for x in links.values() if x[1] == "own"]
+            if on_page or relation == "other" or _link_id(href) in known.tried:
+                continue
+            if relation == "own" or (about != "other" and (sure or about == "same")):
+                links.setdefault(_link_id(href), (c, relation, about))
+        elif not c.get("in_form") and about != "other" and (sure or about == "same") and not is_submit_like(c, opening=True):
+            buttons.append((c, "button", about))  # якорь на этой же странице прокручивает к форме или открывает её
+    own = [(c, relation) for c, relation, _ in links.values() if relation == "own"]
     if own:
-        return own
-    press = [(button, "button")] if button and clicks and sure and not is_submit_like(button, opening=True) else []
+        return own[:1]
+    rank = lambda x: x[2] != "same"  # noqa: E731
     # ATS раньше остальных: там форма, а не ещё одна страница сайта.
-    found = sorted(links.values(), key=lambda x: not ATS_HOSTS.search(_host(x[0]["href"])))
-    return found + press
+    found = sorted(links.values(), key=lambda x: (rank(x), not ATS_HOSTS.search(_host(x[0]["href"]))))[:MAX_LINKS]
+    press = sorted(buttons, key=rank)[:1] if clicks else []
+    return [(c, relation) for c, relation, _ in sorted([*found, *press], key=rank)]
 
 
 def _side_field(f: Field) -> bool:
@@ -694,11 +794,25 @@ def form_level(fields: list[Field]) -> int:
     signals = _form_signals(fields)
     if "file" in signals or (len(signals) >= 2 and "profile" in signals):
         return 2
-    if len(signals) >= 2 and any(_SUBMIT_FORM.search(f.actions) and not _SEND_ONLY.search(f.actions) for f in fields):
+    if len(signals) >= 2 and any(_APPLICATION_ACTION.search(f.actions) for f in fields):
         return 2
-    main = [f for f in fields if f.kind != "checkbox" and f.label.strip()
-            and not _SEARCH_FIELD.search(f"{f.label} {f.name}")]
-    return 1 if len(main) >= 2 else 0
+    return 1 if len(_main_fields(fields)) >= 2 else 0
+
+
+def _main_fields(fields: list[Field]) -> list[Field]:
+    return [f for f in fields if f.kind != "checkbox" and f.label.strip()
+            and not _SEARCH_FIELD.search(f"{f.label} {f.name}") and not _TRAP_FIELD.search(f"{f.label} {f.name}")]
+
+
+def looks_like_application(fields: list[Field], url: str, sure: bool = True) -> bool:
+    """Короткая форма без файла и без «Apply» на странице вакансии: отклик или «Свяжитесь с нами»? Отклик
+    выдаёт адрес, заголовок над формой, поле резюме или письма, длинная анкета. На главной и в общем списке
+    (sure=False) длины мало: так выглядит и «Обсудить проект»."""
+    if not form_level(fields):
+        return False
+    path = _segments(_route(url)[1])
+    return (form_level(fields) == 2 or (sure and len(_main_fields(fields)) >= 5) or any(_FORM_SEGMENT.search(x) for x in path)
+            or any(_APPLICATION_SECTION.search(f.section) or _APPLICATION_FIELD.search(f.label) for f in fields))
 
 
 def is_submit_like(el: dict[str, Any], opening: bool = False) -> bool:
@@ -1025,10 +1139,19 @@ _COLLECT_JS = r"""
     return next ? buttonText(next) : '';
   };
   const COOKIE = /cookie|onetrust|usercentrics|didomi/i;
+  // В баннере только галочки. Обёртка всей страницы с «cookie» в классе баннером не считается.
+  const typed = controls.filter(e => /^(text|email|tel|url|number|file|textarea)$/.test(e.type) && shown(e));
   const inCookieBanner = el => {
     for (let p = up(el); p && p.tagName !== 'BODY'; p = up(p))
-      if (COOKIE.test((p.id || '') + ' ' + (p.getAttribute('class') || ''))) return true;
+      if (COOKIE.test((p.id || '') + ' ' + (p.getAttribute('class') || ''))) return !typed.some(e => inside(e, p));
     return false;
+  };
+  const HEADS = 'h1, h2, h3, h4, h5, h6, [role=heading]';
+  const withHeads = deep(HEADS + ', input, textarea, select');
+  const sectionOf = el => {
+    for (let k = withHeads.indexOf(el) - 1; k >= 0; k--)
+      if (withHeads[k].matches(HEADS) && vis(withHeads[k]) && textOf(withHeads[k])) return textOf(withHeads[k]).slice(0, 200);
+    return '';
   };
   const out = [], groups = {};
   let n = 0, password = false, captcha = false;
@@ -1053,7 +1176,7 @@ _COLLECT_JS = r"""
       let g = groups[key];
       if (!g) {
         g = {id: prefix + (n++), kind: 'radio', label: groupLabel(el), required, options: [], name: el.name || '',
-             autocomplete: '', value: '', maxlength: null, actions: actionsOf(el)};
+             autocomplete: '', value: '', maxlength: null, actions: actionsOf(el), section: sectionOf(el)};
         groups[key] = g; out.push(g);
       }
       el.setAttribute('data-lf', g.id + '__' + g.options.length);
@@ -1067,7 +1190,7 @@ _COLLECT_JS = r"""
     const label = kind === 'file' ? fileLabel(el, labelFor(el)) : labelFor(el);
     const f = {id, kind, label, required: required || (label.length < 250 && /\*/.test(label)), options: [], name: el.name || el.id || '',
                autocomplete: el.getAttribute('autocomplete') || '', value: '', maxlength: null,
-               placeholder: el.getAttribute('placeholder') || '', group: '', actions: actionsOf(el),
+               placeholder: el.getAttribute('placeholder') || '', group: '', actions: actionsOf(el), section: sectionOf(el),
                hint: (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(i => i && !/error/i.test(i))
                  .map(i => textOf(byId(i, el))).filter(Boolean).join(' ').slice(0, 600)};
     if (kind === 'checkbox' && el.name &&
@@ -1083,10 +1206,11 @@ _COLLECT_JS = r"""
     out.push(f);
   }
   // О какой вакансии страница: заголовок окна и главный заголовок (у Lever вместо h1 стоит h2).
-  let heads = deep('h1').filter(vis).map(textOf);
-  if (!heads.some(Boolean)) heads = deep('h2').filter(vis).map(textOf).slice(0, 1);
-  const headings = [document.title, ...heads].map(norm).filter(Boolean).map(t => t.slice(0, 200)).slice(0, 5);
-  return {fields: out, password, captcha, text: pageText(), headings};
+  const clip = list => list.map(norm).filter(Boolean).map(t => t.slice(0, 200));
+  let heads = clip(deep('h1').filter(vis).map(textOf)).slice(0, 4);
+  if (!heads.length) heads = clip(deep('h2').filter(vis).map(textOf)).slice(0, 1);
+  const sections = clip(deep(HEADS).filter(vis).map(textOf)).slice(0, 300);
+  return {fields: out, password, captcha, text: pageText(), title: norm(document.title).slice(0, 200), heads, sections};
 }
 """
 
@@ -1100,20 +1224,44 @@ _CANDIDATES_JS = r"""
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
   };
-  // Кнопка своей формы её отправляет: она внутри <form> с полями или идёт сразу после полей.
+  // Кнопка своей формы её отправляет, нажимать её нельзя. Смотрим на все видимые поля, не только собранные.
+  const HEADS = 'h1, h2, h3, h4, h5, h6, [role=heading]';
   const SEARCH = /search|keyword|поиск/i;
-  const inOrder = deep('[data-lf], ' + BUTTONS);
+  const CONTACT = /name|имя|фио|фамил|mail|почт|phone|телефон|linkedin|telegram|resume|резюме|message|сообщ/i;
+  const CLOSES = /submit|send|subscri|sign up|search|find|отправ|подпис|перезвон|найти|искать/i;
+  const isField = e => e.matches('input, textarea, select');
+  const words = e => [...(e.labels || [])].map(l => l.innerText).concat(
+    ['aria-label', 'placeholder', 'name', 'id', 'autocomplete'].map(a => e.getAttribute(a) || '')).join(' ');
+  const typed = e => !/^(hidden|submit|button|image|reset|checkbox|radio|search)$/.test(e.type) && !SEARCH.test(words(e)) &&
+    (vis(e) || (e.type === 'file' && up(e) && vis(up(e))));
+  const contact = e => typed(e) && (/^(email|tel|file|textarea)$/.test(e.type) || CONTACT.test(words(e)));
+  const formOf = e => e.form || closest(e, 'form');
+  const label = e => norm(e.innerText || e.value || e.getAttribute('aria-label') || '');
+  const inOrder = deep('input, textarea, select, a, ' + BUTTONS + ', ' + HEADS);
+  const isButton = e => e.matches(BUTTONS) && vis(e);
+  const formHasButton = f => inOrder.some(e => isButton(e) && formOf(e) === f && label(e));
+  const free = e => { const f = formOf(e); return !f || !formHasButton(f); };  // поля без своей кнопки
   const ownsFields = el => {
-    const form = closest(el, 'form');
-    if (form && deep('[data-lf]', form).length) return true;
-    // Поля перед кнопкой до предыдущей кнопки. Одинокая галочка или поиск по сайту формой не считаются.
-    for (let k = inOrder.indexOf(el) - 1; k >= 0 && inOrder[k].hasAttribute('data-lf'); k--) {
-      const f = inOrder[k];
-      if (f.type !== 'checkbox' &&
-          !SEARCH.test([f.getAttribute('aria-label'), f.getAttribute('placeholder'), f.name, f.id].join(' '))) return true;
+    const form = formOf(el), at = inOrder.indexOf(el);
+    if (form && inOrder.some(e => isField(e) && typed(e) && formOf(e) === form)) return true;
+    // Без <form>: поля отклика выше по странице, если их не закрыла кнопка другой формы («Subscribe»).
+    for (let k = at - 1; k >= 0; k--) {
+      const e = inOrder[k];
+      if (isField(e)) { if (contact(e) && free(e)) return true; }
+      else if (isButton(e) && CLOSES.test(label(e))) break;
     }
-    return false;
+    // Кнопка в шапке над полями, у которых своей кнопки нет ни в форме, ни ниже.
+    const last = inOrder.findLastIndex(e => isField(e) && contact(e) && free(e));
+    return last > at && !inOrder.slice(last + 1).some(e => isButton(e) && label(e));
   };
+  const aboutOf = el => {
+    for (let k = inOrder.indexOf(el) - 1; k >= 0; k--)
+      if (inOrder[k].matches(HEADS) && vis(inOrder[k]) && norm(inOrder[k].innerText)) return norm(inOrder[k].innerText).slice(0, 200);
+    return '';
+  };
+  const here = location.href.split('#')[0];
+  const stays = el => el.tagName !== 'A' || !/^https?:/.test(el.href) || (el.href.includes('#') && el.href.split('#')[0] === here);
+  const OPENS = /apply|application|отклик|подать|respond|interested/i;
   const out = [];
   let i = 0;
   for (const el of deep('a, ' + BUTTONS)) {
@@ -1124,7 +1272,7 @@ _CANDIDATES_JS = r"""
     el.setAttribute('data-lf-apply', id);
     out.push({id, tag: el.tagName.toLowerCase(), type: el.tagName === 'A' ? '' : (el.type || '').toLowerCase(),
               text, href: el.tagName === 'A' ? el.href : '', role: el.getAttribute('role') || '',
-              in_form: el.tagName !== 'A' && ownsFields(el)});
+              in_form: OPENS.test(text) && stays(el) && ownsFields(el), about: OPENS.test(text) ? aboutOf(el) : ''});
     if (i >= 400) break;
   }
   return out;
@@ -1140,7 +1288,14 @@ class _Scan:
     captcha: bool
     text: str
     bot_check: bool = False  # вместо страницы проверка на бота (DataDome, Cloudflare)
-    headings: list[str] = field(default_factory=list)  # заголовок окна и h1: о какой вакансии страница
+    title: str = ""  # заголовок окна
+    heads: list[str] = field(default_factory=list)  # h1
+    sections: list[str] = field(default_factory=list)  # все видимые заголовки
+
+    @property
+    def headings(self) -> list[str]:
+        """О какой вакансии страница."""
+        return [x for x in (self.title, *self.heads) if x]
 
     @property
     def level(self) -> int:
@@ -1162,7 +1317,7 @@ async def _scan(page: Any) -> _Scan:
     frames = list(page.frames)
     password = captcha = False
     bot_check = any(_BOT_CHECK_FRAME.search(f.url or "") for f in frames)
-    text, headings = "", []
+    text, title, heads, sections = "", "", [], []
     for i, frame in enumerate(frames):
         if _CAPTCHA_FRAME.search(frame.url or ""):
             captcha = True
@@ -1174,7 +1329,8 @@ async def _scan(page: Any) -> _Scan:
         password = password or bool(data.get("password"))
         captcha = captcha or bool(data.get("captcha"))
         if i == 0:
-            text, headings = data.get("text") or "", data.get("headings") or []
+            text, title = data.get("text") or "", data.get("title") or ""
+            heads, sections = data.get("heads") or [], data.get("sections") or []
         for raw in data.get("fields") or []:
             placeholder_list.append(raw.get("placeholder") or "")
             fields.append(Field(
@@ -1182,6 +1338,7 @@ async def _scan(page: Any) -> _Scan:
                 options=tuple(raw.get("options") or ()), maxlength=raw.get("maxlength"), name=raw.get("name") or "",
                 autocomplete=raw.get("autocomplete") or "", value=raw.get("value") or "", frame=i,
                 group=raw.get("group") or "", hint=raw.get("hint") or "", actions=raw.get("actions") or "",
+                section=raw.get("section") or "",
             ))
     # Подпись, общая для нескольких полей, взята из большого блока формы: подсказка в самом поле точнее.
     counts: dict[str, int] = {}
@@ -1190,7 +1347,7 @@ async def _scan(page: Any) -> _Scan:
     placeholders = {f.id: raw_ph for f, raw_ph in zip(fields, placeholder_list) if raw_ph}
     fields = [replace(f, label=placeholders[f.id]) if counts[f.label] > 1 and f.kind not in ("checkbox", "radio")
               and f.id in placeholders else f for f in fields]
-    return _Scan(fields[:MAX_FIELDS], frames, password, captcha, text, bot_check, headings)
+    return _Scan(fields[:MAX_FIELDS], frames, password, captcha, text, bot_check, title, heads, sections)
 
 
 async def _scan_waiting(page: Any) -> _Scan:
@@ -1221,7 +1378,8 @@ async def _open_framed(page: Any) -> bool:
 
 
 def _same_page(a: str, b: str) -> bool:
-    return a.split("#")[0].rstrip("/") == b.split("#")[0].rstrip("/")
+    (host, path, query), (its_host, its_path, its_query) = _route(a), _route(b)
+    return (host, path.rstrip("/"), query) == (its_host, its_path.rstrip("/"), its_query)
 
 
 async def _goto(page: Any, url: str) -> None:
@@ -1233,14 +1391,15 @@ async def _candidates(page: Any) -> list[dict[str, Any]]:
 
 
 async def _press(page: Any, target: dict[str, Any], here: str) -> Any:
-    """Одно нажатие, открывающее форму. Возвращает страницу, где она открылась: ту же или новое окно."""
+    """Одно нажатие, открывающее форму. Возвращает страницу, где она открылась: ту же или новое окно. None,
+    если кнопки на странице уже нет."""
     if not _same_page(page.url, here):  # до кнопки пробовали ссылки: возвращаемся, номера на странице новые
         await _goto(page, here)
         await _scan_waiting(page)
-        target = next((c for c in await _candidates(page)
-                       if (c["tag"], c["text"], c["in_form"]) == (target["tag"], target["text"], False)), None)
+        same = lambda c: all(c[k] == target[k] for k in ("tag", "text", "about")) and not c["in_form"]  # noqa: E731
+        target = next((c for c in await _candidates(page) if same(c)), None)
         if target is None:
-            return page
+            return None
     before = len(page.context.pages)
     await page.locator(f'[data-lf-apply="{target["id"]}"]').first.click(timeout=8000)
     await page.wait_for_timeout(1500)
@@ -1258,45 +1417,61 @@ class _Step:
     pressed: bool = False
 
 
-async def _follow(page: Any, options: list[tuple[dict[str, Any], str]], known: Known, scan: _Scan,
-                  has_form: bool = False) -> _Step:
-    """Открывает варианты по очереди, пока не найдёт страницу этой вакансии.
+def _looks(scan: _Scan, candidates: list[dict[str, Any]]) -> tuple[Any, ...]:
+    return ([f.label for f in scan.fields], scan.sections, [(c["text"], c["href"]) for c in candidates if _opens_form(c)])
 
-    Своя ссылка подходит сразу. Остальное подтверждает название на странице. Если оно ничего не говорит
-    («Application form»), такая страница годится, только когда она одна, среди открытых не было чужих и на
-    самой странице вакансии нет своей короткой формы (has_form)."""
-    here, maybe, why, clicked = page.url, [], "", False
-    for target, relation in options[:MAX_TRIES]:
-        pressed = not _is_link(target) or relation == "button"
-        if pressed:
-            before, clicked = scan.text, True
-            page = await _press(page, target, here)
+
+async def _follow(page: Any, candidates: list[dict[str, Any]], known: Known, scan: _Scan, clicks: bool,
+                  sure: bool, has_form: bool) -> _Step:
+    """Открывает варианты по очереди, пока не найдёт страницу этой вакансии. Её признают по одному из
+    доказательств: адрес (own), название на странице (same), своё название над кнопкой в общем списке.
+
+    Страница, о вакансии ничего не говорящая («Application form»), годится, только если вариант был
+    единственным: нет других «Apply», нет «Apply» на площадке и нет своей короткой формы (has_form)."""
+    here = page.url
+    options = apply_options(candidates, known, clicks=clicks, sure=sure)
+    alone = len(options) == 1 and not has_form and not any(
+        _is_link(c) and _is_board(c["href"]) and _APPLY_TEXT.search(c["text"]) for c in candidates)
+    why, pressed = "", False
+    for target, relation in options:
+        about = known.about(target.get("about") or "")
+        if relation == "button":
+            opened_page = await _press(page, target, here)
+            if opened_page is None:
+                continue
+            page, pressed = opened_page, True
         else:
+            known.tried.add(_link_id(target["href"]))
             await _goto(page, ats_form_url(target["href"]))
         opened = await _scan_waiting(page)
-        if pressed and opened.level < 2 and _SUBMITTED_TEXT.search(opened.text) and not _SUBMITTED_TEXT.search(before):
+        if (relation == "button" and opened.level < 2 and _SUBMITTED_TEXT.search(opened.text)
+                and not _SUBMITTED_TEXT.search(scan.text)):
             return _Step(page, opened, why="submitted", pressed=True)
         if _is_board(page.url):  # ссылка или кнопка компании увела на площадку
             why = why or "no_form"
             continue
-        if not pressed and moved_away(target["href"], page.url):
-            why = why or "closed"
-            continue
-        where = "own" if relation == "own" or (pressed and _same_page(page.url, here)) else known.relation(page.url)
-        title = title_relation(known.titles, opened.headings, known.company)
-        if where == "own" or title == "same":
-            return _Step(page, opened, sure=True, pressed=clicked)
-        if where == "other" or title == "other":
-            why = "unsure"
-            continue
-        maybe.append((page, page.url, opened, title == "close"))
-    if len(maybe) == 1 and (maybe[0][3] or not (has_form or why == "unsure")):
-        page, url, opened, sure = maybe[0]
-        if not _same_page(page.url, url):
-            await _goto(page, url)
-            opened = await _scan_waiting(page)
-        return _Step(page, opened, sure=sure, pressed=clicked)
-    return _Step(page, why="unsure" if maybe else why or "no_form", pressed=clicked)
+        if relation != "button" and moved_away(target["href"], page.url):
+            return _Step(page, opened, why="closed", pressed=pressed)  # дальше остались бы только чужие
+        if opened.bot_check and not opened.level:  # вместо страницы проверка на бота, сверять нечего
+            return _Step(page, opened, pressed=pressed)
+        title = known.about(*opened.headings)
+        if relation == "button" and _same_page(page.url, here):
+            fresh = known.about(*[h for h in opened.sections if h not in scan.sections])  # заголовок окна с формой
+            if fresh == "other":
+                why = "unsure"
+                continue
+            if _looks(opened, await _candidates(page)) == _looks(scan, candidates):
+                continue  # ничего не открылось
+            return _Step(page, opened, sure=True, pressed=True)
+        where = known.relation(page.url)
+        listed = about == "same" and not sure and title != "other"
+        if title == "same" or listed or "own" in (relation, where) and not (where == "other" and title == "other"):
+            return _Step(page, opened, sure=True, pressed=pressed)
+        silent = not any(_title_words(h, known.company) for h in opened.heads or [opened.title])
+        if where != "other" and alone and (silent or (title == "close" and not known.own_title)):
+            return _Step(page, opened, sure=title == "close", pressed=pressed)
+        why = "unsure"
+    return _Step(page, why=why or "no_form", pressed=pressed)
 
 
 async def _open_form(page: Any, url: str, vacancy: dict[str, Any] | None = None) -> tuple[Any, _Scan, str | None]:
@@ -1307,7 +1482,7 @@ async def _open_form(page: Any, url: str, vacancy: dict[str, Any] | None = None)
     шапке сайта формой не считается (form_level): иначе до «Apply» дело не дойдёт.
 
     Чужую форму заполнять нельзя: рядом с вакансией стоят похожие, а закрытая вакансия часто переводит на
-    общий список. Поэтому каждый переход сверяется с адресом и названием вакансии (Known), и если это не
+    общий список. Поэтому каждый переход сверяется с адресом и названием вакансии (_follow), и если это не
     подтвердилось, итог unsure или closed, а форма остаётся пустой.
 
     На площадке вакансий владелец залогинен, и «Откликнуться» там отправляет отклик в один клик, а поле
@@ -1317,15 +1492,21 @@ async def _open_form(page: Any, url: str, vacancy: dict[str, Any] | None = None)
     known = Known([url], [t for t in [vacancy.get("title") or ""] if t], vacancy.get("company") or "")
     await _goto(page, url)
     scan = await _scan_waiting(page)
-    if moved_away(url, page.url) and title_relation(known.titles, scan.headings, known.company) != "same":
+    about = known.about(*scan.headings)
+    if moved_away(url, page.url) and about not in ("same", "close"):
         return page, scan, "closed"
-    known.titles += [h for h in scan.headings if _ROLE_WORD.search(h)]
-    sure, clicked, short = True, False, None  # short: адрес своей страницы с короткой формой, если дальше ничего нет
+    if link_relation(page.url, url) == "other" and about not in ("same", "close"):
+        return page, scan, "unsure"  # адрес вакансии перевёл на другую
+    sure, clicked, short = not _is_listing(page.url) or about in ("same", "close"), False, None
+    if sure:
+        named = [h for h in scan.headings if names_a_job(h) or known.about(h) == "same"]
+        known.titles += named
+        known.own_title = bool(named)
     why = "no_form"
     for hop in range(MAX_HOPS + 1):
         if not scan.password and scan.level < 2 and await _open_framed(page):  # форма ATS во фрейме
             scan = await _scan_waiting(page)
-            if title_relation(known.titles, scan.headings, known.company) == "other":
+            if known.about(*scan.headings) == "other" and known.relation(page.url) != "own":
                 return page, scan, "unsure"
         if scan.password:
             return page, scan, "blocked"
@@ -1333,21 +1514,29 @@ async def _open_form(page: Any, url: str, vacancy: dict[str, Any] | None = None)
         if scan.level == 2 and not board:
             return page, scan, None
         known.pages.append(page.url)
-        if short is None and not board and form_level([f for f in scan.fields if not _side_field(f)]):
+        own_fields = [f for f in scan.fields if not _side_field(f)]
+        # short: адрес короткой формы, если дальше ничего не найдётся. За «Apply» сомневаться незачем.
+        if not short and not board and (form_level(own_fields) if hop else looks_like_application(own_fields, page.url, sure)):
             short = page.url
         if hop == MAX_HOPS:
             break
-        options = apply_options(await _candidates(page), known, clicks=not clicked and not board, sure=sure)
-        if not any(relation == "own" for _, relation in options) and not short and _CLOSED_TEXT.search(scan.text):
+        candidates = await _candidates(page)
+        # «Apply» рядом с именем и почтой отправляет их: значит, это и есть анкета, только без файла.
+        if not short and not board and sure and form_level(own_fields) and len(_form_signals(own_fields)) >= 2 and any(
+                c["in_form"] and _opens_form(c) for c in candidates):
+            short = page.url
+        options = apply_options(candidates, known, clicks=not clicked and not board, sure=sure)
+        if not short and says_closed(scan.text) and all(relation == "unknown" for _, relation in options):
             return page, scan, "closed"
         if not options:
             break
-        step = await _follow(page, options, known, scan, has_form=short is not None)
+        step = await _follow(page, candidates, known, scan, clicks=not clicked and not board, sure=sure,
+                             has_form=short is not None)
         page, scan, sure, clicked = step.page, step.scan or await _scan(step.page), step.sure, clicked or step.pressed
         if step.why:
             why = step.why
             break
-    if why == "submitted":
+    if why in ("submitted", "closed"):
         return page, scan, why
     if short:
         if not _same_page(page.url, short):
