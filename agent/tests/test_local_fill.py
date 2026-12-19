@@ -305,6 +305,11 @@ def link(href, text="Apply", **kw):
     ("https://g.example/global/en/job/3545/Product-Director", "https://g.example/global/en/apply?jobSeqNo=OGWOGJGLOBAL3545EXT", "own"),
     ("https://g.example/global/en/job/3545/Product-Director", "https://g.example/global/en/apply?jobSeqNo=OGWOGJGLOBAL3570EXT", "other"),
     ("https://t.example/vacancy/55919/", "https://t.example/feedback/55919/", "own"),
+    # Общее у соседних вакансий: отдел, город, проект, метка «пришли с этой вакансии».
+    ("https://a.example/careers/pm?department_id=5", "https://a.example/careers/accountant/apply?department_id=5", "other"),
+    ("https://a.example/vacancies/12345?city_id=77", "https://a.example/vacancies/12346?city_id=77", "other"),
+    ("https://a.example/jobs/67890", "https://a.example/jobs/11111/apply?from_vacancy=67890", "other"),
+    ("https://a.example/projects/superapp24/pm", "https://a.example/projects/superapp24/accountant/apply", "unknown"),
 ])
 def test_link_belongs_to_this_vacancy_or_another(page, href, expected):
     assert lf.link_relation(href, page) == expected
@@ -339,6 +344,11 @@ def test_closed_vacancy_is_seen_by_redirect(asked, opened, gone):
     ("Product Manager", ["Tell us about yourself"], "none"),
     ("Product Manager", ["What will our Product Manager do?"], "none"),
     ("Product Manager", ["About your future manager"], "none"),
+    # Работодателя в конец названия дописывает Hirify, город и команду нет.
+    ("Менеджер продукта платформы данных в fashion-ретейлер Acme Group", ["Менеджер продукта платформы данных"], "same"),
+    ("Менеджер продукта в Ташкент", ["Менеджер продукта"], "other"),
+    ("Менеджер продукта", ["Программист 1С"], "other"),
+    ("Product Manager", ["Customer Support"], "other"),
 ])
 def test_title_relation(ref, headings, expected):
     assert lf.title_relation([ref], headings, "Acme") == expected
@@ -396,6 +406,14 @@ def test_apply_options_look_at_the_heading_above_the_button():
     # Страница со списком вакансий: годится только кнопка под названием этой.
     assert ids([press("0", "About us")], sure=False) == []
     assert ids([press("0", "Barista"), press("1", "Product Manager")], sure=False) == ["1"]
+    # На списке две карточки с одним названием (разные города): выбирать не из чего.
+    assert ids([press("0", "Product Manager"), press("1", "Product Manager")], sure=False) == []
+    # Карточка с тем же названием ниже описания не раньше своей кнопки, а «Похожие» не предлагаются вообще.
+    heads = ["Product Manager", "What we offer", "Product Manager", "Similar jobs"]
+    at = lambda i, n: {**press(i, heads[n]), "about_n": n}  # noqa: E731
+    berlin = link("https://jobs.lever.co/acme/2", id="9", about=heads[2], about_n=2)
+    assert ids([at("1", 1), berlin], sections=heads) == ["1", "9"]
+    assert ids([at("3", 3)], sections=heads) == []
     # Своя кнопка под своим заголовком раньше ссылки из «похожих».
     similar = link("https://jobs.lever.co/acme/2", id="3", about="Similar jobs")
     assert ids([similar, press("1", "Product Manager")]) == ["1", "3"]
@@ -422,10 +440,23 @@ def test_contact_form_is_not_an_application_form():
     assert lf.looks_like_application([lf.replace(f, section="Apply for this position") for f in contact], url)
     assert lf.looks_like_application([*contact, field("Link to your CV")], url)
     assert lf.looks_like_application(contact, "https://a.example/apply/pm")
-    # Длинная контактная форма на главной («Имя, Email, Услуга, Сообщение» и ловушка для ботов) не анкета.
-    long = [*contact, field("Услуга"), field("bot-check"), field("Компания")]
-    assert not lf.looks_like_application(long, "https://a.example/", sure=False)
-    assert lf.looks_like_application([*long, field("Город")], url)
+    # Длина не довод: «Имя, телефон, почта, компания, сообщение» это обратная связь, а вопрос о зарплате довод.
+    long = [*contact, field("Услуга"), field("bot-check"), field("Компания"), field("Город")]
+    assert not lf.looks_like_application(long, url)
+    assert lf.looks_like_application([*contact, field("Salary expectations")], url)
+    for section in ("Другие вакансии", "Join our community", "Отправьте резюме на hr@a.example"):
+        assert not lf.looks_like_application([lf.replace(f, section=section) for f in contact], url)
+
+
+def test_forms_of_other_site_sections_are_dropped():
+    def left(section, *extra):
+        return [f.label for f in lf.application_fields([lf.replace(f, section=section) for f in (field("Имя"), *extra)])]
+
+    cv, brief = field("Резюме", "file"), field("Прикрепить бриф", "file")
+    assert left("Обсудить проект", brief) == [] and left("Свяжитесь с нами") == [] and left("Become a partner", cv) == []
+    assert left("Не нашли подходящую вакансию?", cv) == []  # общий резерв, а не эта вакансия
+    assert left("Свяжитесь с нами", cv) == ["Имя", "Резюме"]  # резюме просят только у кандидата
+    assert left("Community Manager") == left("Apply for this job") == ["Имя"]
 
 
 def test_greenhouse_embed_by_gh_jid():
@@ -630,9 +661,9 @@ async def test_job_board_link_to_company_ats_is_followed_and_filled(page, tmp_pa
 VACANCY = {"title": "PM", "company": "Acme"}
 
 
-async def fill(page, tmp_path, url, llm=None):
+async def fill(page, tmp_path, url, llm=None, vacancy=None):
     return await lf.fill_page(page, url, profile=PROFILE, pdf=package(tmp_path), letter="Dear team",
-                              vacancy=VACANCY, llm=llm or FakeLLM())
+                              vacancy=vacancy or VACANCY, llm=llm or FakeLLM())
 
 
 async def test_vacancy_page_with_site_search_leads_to_form_behind_apply(page, tmp_path):
@@ -782,11 +813,11 @@ WRONG_VACANCY = {
         f"{GH}?error=true": "<h1>Jobs at Acme</h1>", f"{GH}/jobs/5000002": other("Technical PM"),
     }, "closed", "error=true"),
     "only link leads to a title without role word": (f"{A}/jobs/pm", {
-        f"{A}/jobs/pm": f'<h1>PM</h1><h2>Similar</h2><a href="{GH}/jobs/5000002">Apply</a>',
+        f"{A}/jobs/pm": f'<h1>PM</h1><h2>Perks</h2><a href="{GH}/jobs/5000002">Apply</a>',
         f"{GH}/jobs/5000002": other("Customer Support"),
     }, "unsure", "5000002"),
     "own apply is on a job board": (f"{A}/jobs/pm", {
-        f"{A}/jobs/pm": f'<h1>PM</h1><a href="https://hh.ru/vacancy/1">Apply</a><h2>Similar</h2><a href="{GH}/jobs/5000002">Apply</a>',
+        f"{A}/jobs/pm": f'<h1>PM</h1><a href="https://hh.ru/vacancy/1">Apply</a><h2>Perks</h2><a href="{GH}/jobs/5000002">Apply</a>',
         f"{GH}/jobs/5000002": other("Application form"),
     }, "unsure", "5000002"),
     "vacancy address redirects to another vacancy": (f"{A}/jobs/12345", {
@@ -796,8 +827,12 @@ WRONG_VACANCY = {
         f"{A}/": "<div id=r></div><script>onhashchange = go; function go() { const i = location.hash.split('/')[2]; "
                  "r.innerHTML = i == 2 ? `" + FORM_HASH + "` : '<h1>PM</h1><a href=\"#/jobs/2\">Apply</a>' } go()</script>",
     }, "no_form", "#/jobs/1"),
+    "own apply is mailto, similar card is a neutral form": (f"{A}/jobs/pm", {
+        f"{A}/jobs/pm": '<h1>PM</h1><a href="mailto:hr@a.example">hr</a><h2>Similar</h2><div>Support hero</div><a href="/forms/7">Apply</a>',
+        f"{A}/forms/7": other("Application form"),
+    }, "no_form", "/jobs/pm"),
     "only apply link leads to another title": (f"{A}/jobs/1", {
-        f"{A}/jobs/1": '<h1>PM</h1><h2>Similar</h2><a href="https://jobs.lever.co/acme/2">Apply</a>',
+        f"{A}/jobs/1": '<h1>PM</h1><h2>Perks</h2><a href="https://jobs.lever.co/acme/2">Apply</a>',
         "https://jobs.lever.co/acme/2": other("Accountant"),
     }, "unsure", "/acme/2"),
 }
@@ -844,6 +879,30 @@ RIGHT_FORM = {
         f"{A}/jobs/1": '<h1>PM</h1><a href="/jobs/1/apply">Apply</a>',
         f"{A}/jobs/1/apply": SIMPLE_FORM.replace("<form", "<p>Once your application has been received, we will review it.</p><form"),
     }, "/jobs/1/apply"),
+    "same title in another city, own link under a section heading": (f"{A}/jobs/pm-cyprus", {
+        f"{A}/jobs/pm-cyprus": '<h1>PM</h1><h2>What we offer</h2><a href="https://jobs.lever.co/acme/1">Apply</a>'
+                               '<h2>Other openings</h2><h3>PM</h3><p>Tashkent</p><a href="https://jobs.lever.co/acme/2">Apply</a>',
+        "https://jobs.lever.co/acme/1": SIMPLE_FORM, "https://jobs.lever.co/acme/2": SIMPLE_FORM,
+    }, "/acme/1"),
+    "same title in another city, own button under a section heading": (f"{A}/jobs/pm-cyprus", {
+        f"{A}/jobs/pm-cyprus": '<h1>PM</h1><h2>What we offer</h2><button type="button" '
+                               'onclick="location.href=\'/jobs/pm-cyprus/apply\'">Apply</button>'
+                               '<h2>Similar</h2><h3>PM</h3><a href="https://jobs.lever.co/acme/2">Apply</a>',
+        f"{A}/jobs/pm-cyprus/apply": SIMPLE_FORM, "https://jobs.lever.co/acme/2": SIMPLE_FORM,
+    }, "/jobs/pm-cyprus/apply"),
+    "talent pool form with a file below own link": (f"{A}/jobs/pm", {
+        f"{A}/jobs/pm": '<h1>PM</h1><a href="/jobs/pm/apply">Apply</a><h2>Did not find your role?</h2>' + FORM_BODY,
+        f"{A}/jobs/pm/apply": SIMPLE_FORM,
+    }, "/jobs/pm/apply"),
+    "general cv form with a file below own link": (f"{A}/jobs/pm-role", {
+        f"{A}/jobs/pm-role": '<h1>PM</h1><a href="/jobs/pm-role/apply">Apply</a><h2>Leave your details</h2>' + FORM_BODY,
+        f"{A}/jobs/pm-role/apply": SIMPLE_FORM,
+    }, "/jobs/pm-role/apply"),
+    "contact form and a neutral form behind apply": (f"{A}/jobs/pm", {
+        f"{A}/jobs/pm": '<h1>PM</h1><a href="https://forms.example/x">Apply</a>'
+                        + FOOTER.format("Any questions?", "Name", "Email", "<button>Submit</button>"),
+        "https://forms.example/x": other("Application form"),
+    }, "forms.example/x"),
     "three similar ats links and own button": (f"{A}/jobs/1", {
         f"{A}/jobs/1": "<h1>PM</h1>" + "".join(f'<a href="https://jobs.lever.co/acme/{i}">Apply</a>' for i in (2, 3, 4))
                        + '<button type="button" onclick="location.href=\'/jobs/1/apply\'">Apply now</button>',
@@ -970,6 +1029,13 @@ async def test_apply_opens_modal_and_only_its_fields_are_filled(page, tmp_path):
     f'<button type="button" {PRESS}>Apply</button>{NAME_MAIL}',
     f'{NAME_MAIL}<a href="#" {PRESS}>Apply</a>',
     f'<form onsubmit="return false">{NAME_MAIL}</form><button type="button" {PRESS}>Apply</button>',
+    f'{NAME_MAIL}<button type="button">Отправить код</button><button type="button" {PRESS}>Откликнуться</button>',
+    f'{NAME_MAIL}<input placeholder="City"><button type="button">Find</button><button type="button" {PRESS}>Apply</button>',
+    f'<button type="button" {PRESS}>Apply</button>{NAME_MAIL}<footer><button type="button">Cookie settings</button></footer>',
+    f'<div>Как к вам обращаться</div><input><div>Как с вами связаться</div><input><button type="button" {PRESS}>Apply</button>',
+    f'<div contenteditable role="textbox">x</div><button type="button" {PRESS}>Apply</button>',
+    f'<form onsubmit="window.submitted = true; return false"><label><input type="checkbox" checked>I agree</label>'
+    f'<button>Apply</button></form>',
 ])
 async def test_button_of_the_form_itself_is_never_pressed(page, tmp_path, body):
     """Второе ревью 18.12: код открывал форму кнопкой «Apply», а в этих вёрстках она отправляет."""
@@ -1000,10 +1066,20 @@ async def test_contact_form_in_the_footer_is_not_filled_instead_of_the_applicati
 
 
 async def test_contact_form_is_not_filled_when_apply_leads_to_job_board(page, tmp_path):
-    footer = FOOTER.format("Обсудить проект", "Имя", "Телефон", "<button>Отправить</button>")
-    await serve(page, {f"{A}/jobs/1": f'<meta charset="utf-8"><h1>PM</h1><a href="https://hh.ru/vacancy/1">Откликнуться</a>{footer}'})
+    more = '<label for="c">Компания</label><input id="c"><label for="m">Сообщение</label><textarea id="m"></textarea>'
+    for title, extra in (("Обсудить проект", ""), ("Остались вопросы? Свяжитесь с нами", more), ("Пишите", more)):
+        footer = FOOTER.format(title, "Имя", "Телефон", extra + "<button>Отправить</button>")
+        await serve(page, {f"{A}/jobs/1": f'<meta charset="utf-8"><h1>PM</h1><a href="https://hh.ru/vacancy/1">Откликнуться</a>{footer}'})
+        res = await fill(page, tmp_path, f"{A}/jobs/1")
+        assert (res["outcome"], res["filled_fields"]) == ("no_form", []) and await page.locator("#n").input_value() == ""
+
+
+async def test_login_behind_apply_is_blocked_and_contact_form_stays_empty(page, tmp_path):
+    footer = FOOTER.format("Свяжитесь с нами", "Имя", "Почта", "<button>Отправить</button>")
+    await serve(page, {f"{A}/jobs/1": f'<meta charset="utf-8"><h1>PM</h1><a href="/login">Откликнуться</a>{footer}',
+                       f"{A}/login": '<h1>Sign in</h1><input type="email"><input type="password">'})
     res = await fill(page, tmp_path, f"{A}/jobs/1")
-    assert (res["outcome"], res["filled_fields"]) == ("no_form", []) and await page.locator("#n").input_value() == ""
+    assert (res["outcome"], res["filled_fields"]) == ("blocked", [])
 
 
 @pytest.mark.parametrize("titles, filled", [(["Accountant", "Designer", "PM"], True), (["Accountant", "Designer"], False)])
@@ -1015,8 +1091,29 @@ async def test_list_of_vacancies_with_one_popup(page, tmp_path, titles, filled):
     assert await page.locator("#t").text_content() == ("Apply: PM" if filled else "")
 
 
+@pytest.mark.parametrize("title, filled", [("Менеджер продукта в IT-компанию Acme", True), ("Product Manager", False)])
+async def test_list_under_unusual_address_is_still_a_list(page, tmp_path, title, filled):
+    """Третье ревью 19.12: /it-vakansii не узнавался как список, и нажималась кнопка «Программист 1С»."""
+    opn = "onclick=\"p.style.display='block';window.opened=this.name\""
+    cards = "".join(f'<h3>{n}</h3><p>Москва</p><button type="button" name="{n}" {opn}>Откликнуться</button>'
+                    for n in ("Программист 1С", "Менеджер продукта"))
+    popup = POPUP.replace('<h3 id="t"></h3>', "<h3>Отклик на вакансию</h3>")
+    await serve(page, {f"{A}/it-vakansii/": f'<meta charset="utf-8"><h1>IT-вакансии</h1>{cards}{popup}'})
+    res = await fill(page, tmp_path, f"{A}/it-vakansii/", vacancy={"title": title, "company": "Acme"})
+    assert (res["outcome"] == "filled") is filled
+    assert await page.evaluate("window.opened") == ("Менеджер продукта" if filled else None)
+
+
+async def test_button_before_its_title_belongs_to_its_own_card(page, tmp_path):
+    cards = "".join(f'<div style="display:flex;flex-direction:column-reverse"><button type="button" {OPEN.format(n)}>Apply</button>'
+                    f"<h3>{n}</h3></div>" for n in ("Accountant", "PM", "Designer"))
+    await serve(page, {f"{A}/careers": f"<h1>Open roles</h1>{cards}{POPUP}"})
+    res = await fill(page, tmp_path, f"{A}/careers")
+    assert res["outcome"] == "filled" and await page.locator("#t").text_content() == "Apply: PM"
+
+
 async def test_popup_of_a_similar_vacancy_is_not_filled(page, tmp_path):
-    await serve(page, {f"{A}/jobs/1": f'<h1>PM</h1><h2>Similar</h2><div>Accountant <button type="button" '
+    await serve(page, {f"{A}/jobs/1": f'<h1>PM</h1><h2>Perks</h2><div>Accountant <button type="button" '
                                       f'{OPEN.format("Accountant")}>Apply</button></div>{POPUP}'})
     res = await fill(page, tmp_path, f"{A}/jobs/1")
     assert res["outcome"] == "unsure" and await page.locator("#name").input_value() == ""
